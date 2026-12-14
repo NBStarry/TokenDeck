@@ -189,20 +189,21 @@ final class AntigravityQuotaTests: XCTestCase {
         """
         try Data(legacyJSON.utf8).write(to: legacyConfigURL)
         let migrated = AppConfigStore.load(configURL: legacyConfigURL, antigravitySnapshotURL: presentSnapshotURL)
-        XCTAssertEqual(migrated.services.map(\.id), ["codex", "claude", "antigravity-gemini", "antigravity-claude"])
+        XCTAssertEqual(migrated.services.map(\.id), ["codex", "claude", "phanthy-code", "antigravity-gemini", "antigravity-claude"])
         XCTAssertEqual(migrated.services[0].enabled, true)
         XCTAssertEqual(migrated.services[1].enabled, false)
         XCTAssertEqual(migrated.services[2].enabled, true)
         XCTAssertEqual(migrated.services[3].enabled, true)
+        XCTAssertEqual(migrated.services[4].enabled, true)
 
         // 3. 用户手动关闭某卡后再次加载，保持用户开关与顺序
         var custom = migrated
-        custom.services[2].enabled = false
+        custom.services[3].enabled = false
         custom.display.showRoutingCard = false
         custom.routingCardCollapsed = true
         try AppConfigStore.save(custom, to: legacyConfigURL)
         let reloaded = AppConfigStore.load(configURL: legacyConfigURL, antigravitySnapshotURL: presentSnapshotURL)
-        XCTAssertFalse(reloaded.services[2].enabled)
+        XCTAssertFalse(reloaded.services[3].enabled)
         XCTAssertFalse(reloaded.display.showRoutingCard)
         XCTAssertTrue(reloaded.routingCardCollapsed)
 

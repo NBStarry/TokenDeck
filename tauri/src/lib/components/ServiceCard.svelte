@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { creditText, creditInline } from '$lib/codexCredits';
   import { cardSummary, cardSummarySegments } from '$lib/cardSummary';
   import type { ServiceSnapshot, UsageWindow, Usage } from '$lib/types';
   import {
@@ -24,6 +25,7 @@
   const config = $derived(snapshot.config);
   const status = $derived(snapshot.status);
   const display = $derived(config.display);
+  const showCredits = $derived(config.fetcher === 'codexWham' && display.balance);
   const accent = $derived(displayAccent(config.accent, config.id));
 
   const storageKey = $derived('cardCollapsed.' + config.id);
@@ -64,8 +66,9 @@
     toggleCollapsed();
   }
 
-  const summary = $derived(cardSummary(status, display));
-  const summarySegments = $derived(cardSummarySegments(status, display));
+  const isCodex = $derived(config.fetcher === 'codexWham');
+  const summary = $derived(cardSummary(status, display, isCodex));
+  const summarySegments = $derived(cardSummarySegments(status, display, isCodex));
   const summaryPrefixes = $derived(summarySegments.filter((s) => s.isPrefix));
   const summaryItems = $derived(summarySegments.filter((s) => !s.isPrefix));
 
@@ -105,16 +108,31 @@
     <BalanceBody info={usage.balance} {accent} {display} />
   {:else}
     {@const visible = visibleWindows(usage)}
-    {#if visible.length === 0 && !usage.resetCredits}
-      <span class="sub-gray" style="font-size: 12px;">无可展示内容</span>
-    {:else if visible.length > 0}
+    {#if visible.length === 0}
+      {#if showCredits}
+        <span
+          class="empty-content sub-gray tabular"
+          style="font-size: 12px;"
+          title={creditText(usage.codexCredits)}
+        >{creditInline(usage.codexCredits)}</span>
+      {:else if !usage.resetCredits}
+        <span class="empty-content sub-gray" style="font-size: 12px;">无可展示内容</span>
+      {/if}
+    {:else}
       <div class="windows">
-        {#each visible as w}
+        {#each visible as w, index}
           {@const unstarted = isUnstartedFiveHourWindow(w)}
           {@const pct = Math.min(100, Math.max(0, w.pct))}
           <div class="window-item">
             <div class="window-header">
               <span class="label-gray" style="font-size: 11px;">{w.label}</span>
+              {#if index === 0 && showCredits}
+                <span
+                  class="codex-credits tabular"
+                  title={creditText(usage.codexCredits)}
+                  aria-label={creditText(usage.codexCredits)}
+                >{creditInline(usage.codexCredits)}</span>
+              {/if}
               {#if unstarted}
                 <span class="sub-gray" style="font-size: 11px; font-weight: 600;">未启动</span>
               {:else}
@@ -144,7 +162,7 @@
   {/if}
 {/snippet}
 
-<!-- Card: radius 14, bg rgba(28,28,30,0.9), 1px rgba(255,255,255,0.08) border, padding 16/14 -->
+<!-- Card: radius 14, bg rgba(28,28,30,0.9), 1px rgba(255,255,255,0.08) border, aligned with macOS unified UI -->
 <div class="card" class:collapsed>
   <!-- Header: entire row clickable to collapse/expand; buttons stopPropagation -->
   <div
@@ -154,17 +172,17 @@
     onclick={toggleCollapsed}
     onkeydown={handleHeaderKeydown}
   >
-    <span class="dot" style="background-color: {accent}; box-shadow: 0 0 3px {accent};"></span>
     <span
       class="title"
-      style:color={collapsed ? accent : undefined}
+      style:color={accent}
       title={config.title}
     >{config.title}</span>
 
+    {#if snapshot.isCurrentAccount && collapsed}
+      <span class="current-pill" title="当前使用" aria-label="当前使用">当前</span>
+    {/if}
+
     {#if collapsed}
-      {#if snapshot.isCurrentAccount}
-        <span class="current-marker" title="当前使用" aria-label="当前使用">●</span>
-      {/if}
       <span class="summary" title={summary}>
         {#each summaryPrefixes as pref, idx}
           {#if idx > 0}<span class="summary-dot">·</span>{/if}
@@ -249,7 +267,7 @@
 .card {
   display: flex;
   flex-direction: column;
-  padding: 14px 16px;
+  padding: 12px 14px 14px;
   background: rgba(28, 28, 30, 0.9);
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -262,29 +280,21 @@
 .header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-bottom: 12px;
+  gap: 6px;
+  padding-bottom: 10px;
   cursor: pointer;
   user-select: none;
 }
 
 .collapsed .header {
   padding-bottom: 0;
-  gap: 6px;
+  gap: 5px;
 }
 
 .header:focus-visible {
   outline: 2px solid #9B8CFF;
   outline-offset: 2px;
   border-radius: 6px;
-}
-
-.dot {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex-shrink: 0;
 }
 
 .title {
@@ -303,9 +313,15 @@
   min-width: 42px;
 }
 
-.current-marker {
+.current-pill {
   color: #3FB950;
+  background: rgba(16, 163, 127, 0.14);
+  border: 1px solid rgba(16, 163, 127, 0.3);
+  border-radius: 9999px;
+  padding: 0 5px;
   font-size: 9px;
+  font-weight: 600;
+  line-height: 1.5;
   flex-shrink: 0;
 }
 
@@ -456,6 +472,29 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.empty-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.window-header > span:not(.codex-credits) {
+  flex-shrink: 0;
+}
+
+.codex-credits {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 10px;
+  line-height: 1;
+  color: #8E8E93;
+  margin: 0 6px;
 }
 
 .footer-ok {

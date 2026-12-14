@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairingView from '$lib/components/PairingView.svelte';
   import { config, mobile } from '$lib/store';
   import {
     setShowRoutingCard,
@@ -45,6 +46,14 @@
         { key: 'updatedAt', label: '更新时间' },
       ];
     }
+    if (cfg.fetcher === 'phanthyCode') {
+      return [
+        { key: 'balance', label: '当前余额' },
+        { key: 'used', label: '历史消耗' },
+        { key: 'resetCountdown', label: '重置倒计时' },
+        { key: 'updatedAt', label: '更新时间' },
+      ];
+    }
     if (cfg.fetcher === 'yicloud') {
       return [
         { key: 'models', label: '模型列表' },
@@ -56,6 +65,7 @@
         { key: 'plan', label: '套餐' },
         { key: 'fiveHour', label: '5 小时' },
         { key: 'weekly', label: '周额度' },
+        ...(cfg.fetcher === 'codexWham' ? [{ key: 'balance', label: '剩余额度' }] : []),
         { key: 'resetCountdown', label: '重置倒计时' },
         { key: 'updatedAt', label: '更新时间' },
       ];
@@ -232,23 +242,27 @@
 
 <div class="settings-root">
   {#if $config}
-    <!-- 手机中转:从 Mac 拉用量。url+secret 由 Mac 设置页二维码/文本提供。 -->
-    <div class="panel">
-      <span class="label-semibold" style="font-size:12px;color:rgba(255,255,255,0.96);">手机中转（从 Mac 取用量）</span>
-      <div class="cred-form" style="margin-top:8px;">
-        <input class="cred-input" type="text" placeholder="Mac 地址 http://100.x.x.x:8787" bind:value={relayUrl} />
-        <input class="cred-input" type="password" placeholder={$config.relay?.secret ? '密钥 secret（已保存，可留空）' : '密钥 secret'} bind:value={relaySecret} />
-        <div class="cred-actions">
-          <button type="button" class="cred-save" disabled={relaySaving} onclick={onSaveRelay}>
-            {relaySaving ? '连接中…' : '保存并连接'}
-          </button>
-          {#if relayMsg}
-            <span class="cred-msg" style="color: {relayOk ? '#3FB950' : '#F85149'};">{relayMsg}</span>
-          {/if}
+    {#if $mobile}
+      <PairingView compact />
+    {:else}
+      <!-- 手机中转:从 Mac 拉用量。url+secret 由 Mac 设置页二维码/文本提供。 -->
+      <div class="panel">
+        <span class="label-semibold" style="font-size:12px;color:rgba(255,255,255,0.96);">手机中转（从 Mac 取用量）</span>
+        <div class="cred-form" style="margin-top:8px;">
+          <input class="cred-input" type="text" placeholder="Mac 地址 http://100.x.x.x:8787" bind:value={relayUrl} />
+          <input class="cred-input" type="password" placeholder={$config.relay?.secret ? '密钥 secret（已保存，可留空）' : '密钥 secret'} bind:value={relaySecret} />
+          <div class="cred-actions">
+            <button type="button" class="cred-save" disabled={relaySaving} onclick={onSaveRelay}>
+              {relaySaving ? '连接中…' : '保存并连接'}
+            </button>
+            {#if relayMsg}
+              <span class="cred-msg" style="color: {relayOk ? '#3FB950' : '#F85149'};">{relayMsg}</span>
+            {/if}
+          </div>
+          <span class="hint">手机只使用中转模式，直接显示 Mac 算好的用量；密钥已保存后，改地址时可留空。</span>
         </div>
-        <span class="hint">手机只使用中转模式，直接显示 Mac 算好的用量；密钥已保存后，改地址时可留空。</span>
       </div>
-    </div>
+    {/if}
 
     {#if $mobile}
       <!-- 主屏小组件 -->
@@ -279,173 +293,176 @@
       </span>
     </div>
 
-    <!-- Alerts panel: 5h & weekly independent threshold + rule -->
-    <div class="panel">
-      <div class="alerts-header">
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            checked={$config.alerts.enabled}
-            onchange={onAlertsEnabled}
-          />
-          <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.96);">订阅号告警</span>
-        </label>
+    {#if $mobile}
+      <div class="panel">
+        <span class="hint">渠道、排序、显示选项与告警设置自动跟随 Mac。请在 Mac 修改，手机刷新后生效。</span>
+      </div>
+    {:else}
+      <!-- Alerts panel: 5h & weekly independent threshold + rule -->
+      <div class="panel">
+        <div class="alerts-header">
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              checked={$config.alerts.enabled}
+              onchange={onAlertsEnabled}
+            />
+            <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.96);">订阅号告警</span>
+          </label>
+        </div>
+
+        <div class="alerts-body" style="opacity: {$config.alerts.enabled ? 1 : 0.55};">
+          {#each ALERT_WINDOWS as meta (meta.kind)}
+            {@const wcfg = resolveWindowAlert($config.alerts, meta.kind)}
+            {@const rowEnabled = $config.alerts.enabled && wcfg.enabled}
+            <div class="window-alert-group" style="opacity: {rowEnabled ? 1 : 0.58};">
+              <label class="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={wcfg.enabled}
+                  disabled={!$config.alerts.enabled}
+                  onchange={(e) => onWindowAlertEnabled(meta.kind, e)}
+                />
+                <span class="alert-dot" style="background-color: {meta.dotColor};"></span>
+                <span class="label-semibold" style="font-size: 11px; color: rgba(255,255,255,0.92);">
+                  {meta.title}
+                </span>
+              </label>
+
+              <div class="threshold-row">
+                <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.82);">阈值</span>
+                <span class="label-semibold tabular" style="font-size: 11px; color: rgba(255,255,255,0.9);">
+                  {Math.round(wcfg.threshold)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={wcfg.threshold}
+                oninput={(e) => onWindowThresholdInput(meta.kind, e)}
+                disabled={!rowEnabled}
+                class="slider"
+              />
+
+              <div class="rule-row">
+                {#each ALL_RULES as rule}
+                  <button
+                    type="button"
+                    class="rule-btn"
+                    class:rule-btn-active={wcfg.rule === rule}
+                    disabled={!rowEnabled}
+                    onclick={() => onWindowRuleChange(meta.kind, rule)}
+                  >
+                    {ruleLabel(rule)}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/each}
+
+          <!-- Cooldown stepper -->
+          <div class="stepper-row">
+            <span class="label-medium tabular" style="font-size: 11px; color: rgba(255,255,255,0.86);">
+              冷却 {Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60))} 分钟
+            </span>
+            <div class="stepper-btns">
+              <button
+                type="button"
+                class="stepper-btn"
+                disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) <= 1}
+                onclick={() => onCooldownChange(-5)}
+              >−</button>
+              <button
+                type="button"
+                class="stepper-btn"
+                disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) >= 240}
+                onclick={() => onCooldownChange(5)}
+              >+</button>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div class="alerts-body" style="opacity: {$config.alerts.enabled ? 1 : 0.55};">
-        {#each ALERT_WINDOWS as meta (meta.kind)}
-          {@const wcfg = resolveWindowAlert($config.alerts, meta.kind)}
-          {@const rowEnabled = $config.alerts.enabled && wcfg.enabled}
-          <div class="window-alert-group" style="opacity: {rowEnabled ? 1 : 0.58};">
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                checked={wcfg.enabled}
-                disabled={!$config.alerts.enabled}
-                onchange={(e) => onWindowAlertEnabled(meta.kind, e)}
-              />
-              <span class="alert-dot" style="background-color: {meta.dotColor};"></span>
-              <span class="label-semibold" style="font-size: 11px; color: rgba(255,255,255,0.92);">
-                {meta.title}
-              </span>
-            </label>
+      <!-- Service list label -->
+      <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.92); padding: 0 2px;">渠道商</span>
 
-            <div class="threshold-row">
-              <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.82);">阈值</span>
-              <span class="label-semibold tabular" style="font-size: 11px; color: rgba(255,255,255,0.9);">
-                {Math.round(wcfg.threshold)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              value={wcfg.threshold}
-              oninput={(e) => onWindowThresholdInput(meta.kind, e)}
-              disabled={!rowEnabled}
-              class="slider"
-            />
+      <!-- Single-scroll service list (no nested overflow container) -->
+      <div class="service-list">
+        {#each $config.services as cfg, index (cfg.id)}
+          {@const isEnabled = cfg.enabled}
+          {@const isFirst = index === 0}
+          {@const isLast = index === $config.services.length - 1}
+          {@const options = displayOptions(cfg)}
+          {@const dotColor = displayAccent(cfg.accent, cfg.id)}
 
-            <div class="rule-row">
-              {#each ALL_RULES as rule}
+          <div class="panel service-row">
+            <!-- Service header: checkbox + title + category badge + move buttons -->
+            <div class="service-header">
+              <label class="checkbox-row" style="flex: 1; min-width: 0;">
+                <input
+                  type="checkbox"
+                  checked={cfg.enabled}
+                  onchange={(e) => onServiceEnabled(cfg.id, e)}
+                />
+                <span
+                  class="accent-dot"
+                  style="background-color: {dotColor};"
+                ></span>
+                <span
+                  class="label-semibold"
+                  style="font-size: 12px; color: rgba(255,255,255,{isEnabled ? 0.96 : 0.58}); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+                >{cfg.title}</span>
+                <span
+                  class="category-badge"
+                  style="color: rgba(255,255,255,{isEnabled ? 0.72 : 0.38});"
+                >
+                  {cfg.category === 'subscription' ? '订阅号' : 'API 用量'}
+                </span>
+              </label>
+
+              <div class="move-btns">
                 <button
                   type="button"
-                  class="rule-btn"
-                  class:rule-btn-active={wcfg.rule === rule}
-                  disabled={!rowEnabled}
-                  onclick={() => onWindowRuleChange(meta.kind, rule)}
-                >
-                  {ruleLabel(rule)}
-                </button>
+                  class="move-btn"
+                  disabled={isFirst}
+                  style="color: rgba(255,255,255,{isFirst ? 0.28 : 0.86});"
+                  title="上移"
+                  onclick={() => onMoveService(cfg.id, -1)}
+                >▲</button>
+                <button
+                  type="button"
+                  class="move-btn"
+                  disabled={isLast}
+                  style="color: rgba(255,255,255,{isLast ? 0.28 : 0.86});"
+                  title="下移"
+                  onclick={() => onMoveService(cfg.id, 1)}
+                >▼</button>
+              </div>
+            </div>
+
+            <!-- Display options grid -->
+            <div class="display-grid" style="opacity: {isEnabled ? 1 : 0.68};">
+              {#each options as opt}
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={displayIsEnabled(cfg, opt.key)}
+                    disabled={!isEnabled}
+                    onchange={(e) => onDisplayContent(cfg.id, opt.key, e)}
+                  />
+                  <span
+                    class="label-medium"
+                    style="font-size: 11px; color: rgba(255,255,255,{isEnabled ? 0.86 : 0.42});"
+                  >{opt.label}</span>
+                </label>
               {/each}
             </div>
           </div>
         {/each}
-
-        <!-- Cooldown stepper -->
-        <div class="stepper-row">
-          <span class="label-medium tabular" style="font-size: 11px; color: rgba(255,255,255,0.86);">
-            冷却 {Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60))} 分钟
-          </span>
-          <div class="stepper-btns">
-            <button
-              type="button"
-              class="stepper-btn"
-              disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) <= 1}
-              onclick={() => onCooldownChange(-5)}
-            >−</button>
-            <button
-              type="button"
-              class="stepper-btn"
-              disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) >= 240}
-              onclick={() => onCooldownChange(5)}
-            >+</button>
-          </div>
-        </div>
       </div>
-    </div>
 
-    <!-- Service list label -->
-    <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.92); padding: 0 2px;">渠道商</span>
-
-    <!-- Single-scroll service list (no nested overflow container) -->
-    <div class="service-list">
-      {#each $config.services as cfg, index (cfg.id)}
-        {@const isEnabled = cfg.enabled}
-        {@const isFirst = index === 0}
-        {@const isLast = index === $config.services.length - 1}
-        {@const options = displayOptions(cfg)}
-        {@const dotColor = displayAccent(cfg.accent, cfg.id)}
-
-        <div class="panel service-row">
-          <!-- Service header: checkbox + title + category badge + move buttons -->
-          <div class="service-header">
-            <label class="checkbox-row" style="flex: 1; min-width: 0;">
-              <input
-                type="checkbox"
-                checked={cfg.enabled}
-                onchange={(e) => onServiceEnabled(cfg.id, e)}
-              />
-              <span
-                class="accent-dot"
-                style="background-color: {dotColor};"
-              ></span>
-              <span
-                class="label-semibold"
-                style="font-size: 12px; color: rgba(255,255,255,{isEnabled ? 0.96 : 0.58}); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-              >{cfg.title}</span>
-              <span
-                class="category-badge"
-                style="color: rgba(255,255,255,{isEnabled ? 0.72 : 0.38});"
-              >
-                {cfg.category === 'subscription' ? '订阅号' : 'API 用量'}
-              </span>
-            </label>
-
-            <div class="move-btns">
-              <button
-                type="button"
-                class="move-btn"
-                disabled={isFirst}
-                style="color: rgba(255,255,255,{isFirst ? 0.28 : 0.86});"
-                title="上移"
-                onclick={() => onMoveService(cfg.id, -1)}
-              >▲</button>
-              <button
-                type="button"
-                class="move-btn"
-                disabled={isLast}
-                style="color: rgba(255,255,255,{isLast ? 0.28 : 0.86});"
-                title="下移"
-                onclick={() => onMoveService(cfg.id, 1)}
-              >▼</button>
-            </div>
-          </div>
-
-          <!-- Display options grid -->
-          <div class="display-grid" style="opacity: {isEnabled ? 1 : 0.68};">
-            {#each options as opt}
-              <label class="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={displayIsEnabled(cfg, opt.key)}
-                  disabled={!isEnabled}
-                  onchange={(e) => onDisplayContent(cfg.id, opt.key, e)}
-                />
-                <span
-                  class="label-medium"
-                  style="font-size: 11px; color: rgba(255,255,255,{isEnabled ? 0.86 : 0.42});"
-                >{opt.label}</span>
-              </label>
-            {/each}
-          </div>
-        </div>
-      {/each}
-    </div>
-
-    <!-- Bottom hint: 配置路径(桌面端显示文件位置;移动端为应用沙盒,不展示原始路径) -->
-    {#if !$mobile}
       <span class="hint">保存到 %APPDATA%\usage-bar\config.json</span>
     {/if}
   {:else}

@@ -15,6 +15,56 @@ final class QuotaTests: XCTestCase {
                                            "reset_at": 2_000_000_000]]]
     }
 
+    func testPurchasedCreditsParsingAndFormatting() throws {
+        for value: Any in [12345, "12345.6789", 0, "0", 0.125, "1e-20", Double.leastNonzeroMagnitude] {
+            var data = weekly
+            data["credits"] = ["balance": value, "has_credits": false]
+            let credits = try XCTUnwrap(parsed(data).codexCredits)
+            XCTAssertNotNil(credits.balance)
+            XCTAssertTrue(credits.amountText.hasSuffix(" credits"))
+            XCTAssertFalse(credits.amountText.contains("$"))
+            if let balance = credits.balance, balance > 0 { XCTAssertNotEqual(credits.amountText, "0 credits") }
+        }
+        for value: Any in [true, false, -1, "-1", "", "NaN", "Infinity", Double.infinity, NSNull()] {
+            var data = weekly
+            data["credits"] = ["balance": value, "has_credits": false]
+            XCTAssertNil(try parsed(data).codexCredits?.balance)
+            XCTAssertEqual(try parsed(data).codexCredits?.amountText, "暂不可用")
+        }
+        XCTAssertNil(try parsed(weekly).codexCredits)
+        let unlimited = CodexCredits.parse(["balance": -1, "unlimited": true])
+        XCTAssertEqual(unlimited?.amountText, "不限额")
+        XCTAssertEqual(CodexCredits.parse(["balance": 0])?.amountText, "0 credits")
+        let rounded = CodexCredits(balance: 12345.67, unlimited: false)
+        XCTAssertEqual(rounded.inlineText, "余12,346 credits")
+        XCTAssertTrue(rounded.displayText.contains("12,345.67"))
+        XCTAssertEqual(CodexCredits(balance: 0.125, unlimited: false).inlineText, "余0 credits")
+        XCTAssertEqual(CodexCredits(balance: 0, unlimited: false).inlineText, "余0 credits")
+        XCTAssertEqual(CodexCredits(balance: nil, unlimited: false).inlineText, "额度暂不可用")
+        XCTAssertEqual(CodexCredits(balance: nil, unlimited: true).inlineText, "额度不限额")
+    }
+
+    func testPurchasedCreditsCacheReplacesAndReadsOldFormat() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tokendeck-purchased-credits-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let service = "codex-test-" + UUID().uuidString
+        let path = dir.appendingPathComponent("\(service).json")
+        var data = weekly
+        data["credits"] = ["balance": "987.654", "unlimited": false]
+        UsageCache.write(try parsed(data), service: service, directory: dir)
+        XCTAssertEqual(UsageCache.read(service, directory: dir)?.usage.codexCredits?.balance, 987.654)
+        UsageCache.write(try parsed(weekly), service: service, directory: dir)
+        XCTAssertNil(UsageCache.read(service, directory: dir)?.usage.codexCredits)
+        var old: [String: Any] = ["windowSchema": 1, "windows": [["label": "周", "pct": 42]]]
+        try JSONSerialization.data(withJSONObject: old).write(to: path)
+        XCTAssertNotNil(UsageCache.read(service, directory: dir))
+        old["codexCredits"] = ["balance": true, "unlimited": false]
+        try JSONSerialization.data(withJSONObject: old).write(to: path)
+        XCTAssertNil(UsageCache.read(service, directory: dir)?.usage.codexCredits?.balance)
+    }
+
     func testWeeklyPrimaryUsesWeeklyDisplayAndAlertKind() throws {
         let usage = try parsed(weekly)
         XCTAssertEqual(usage.windows.count, 1)
@@ -85,7 +135,9 @@ final class QuotaTests: XCTestCase {
 
     @MainActor func testCreditCardRendersAndRelayUsesISOExpiry() throws {
         _ = NSApplication.shared
-        let usage = try parsed(weekly, detail: ["available_count": 2, "credits": [
+        var data = weekly
+        data["credits"] = ["balance": "12345.6789", "unlimited": false]
+        let usage = try parsed(data, detail: ["available_count": 2, "credits": [
             ["status": "available", "is_supported_by_plan": true, "expires_at": "2030-10-04T05:43:33Z"],
             ["status": "available", "is_supported_by_plan": true, "expires_at": "2030-10-05T04:20:36Z"]]])
         let config = ServiceConfig(id: "synthetic", title: "Codex · 测试账号", accent: "#10A37F",

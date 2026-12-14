@@ -28,6 +28,7 @@ dirs = "5"
 
 # Android 专用:通过 JNI 调 AppWidgetManager.requestPinAppWidget(app 内"添加到主屏")。
 [target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-barcode-scanner = "~2.4"
 jni = "0.21"
 ndk-context = "0.1"
 

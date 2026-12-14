@@ -99,15 +99,31 @@ where
 // 隔离可选顶层 config 字段异常:结构损坏时回退 None,绝不连坐 services。
 fn deserialize_config_resilient<'de, D>(
     deserializer: D,
-) -> Result<Option<AppConfig>, D::Error>
+) -> Result<Option<RelayDisplayConfig>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
     match raw {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(v) => Ok(serde_json::from_value::<AppConfig>(v).ok()),
+        Some(v) => Ok(serde_json::from_value::<RelayDisplayConfig>(v).ok()),
     }
+}
+
+fn default_relay_refresh_seconds() -> i64 {
+    300
+}
+
+// relay 下发的可选展示配置(仅跨设备同步展示/告警设置,不含桌面凭据路径)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayDisplayConfig {
+    #[serde(default = "default_relay_refresh_seconds")]
+    pub refresh_seconds: i64,
+    #[serde(default)]
+    pub alerts: crate::models::UsageAlertConfig,
+    #[serde(default)]
+    pub services: Vec<ServiceConfig>,
 }
 
 // relay 模式下从 Mac 拉取的中转快照(契约 JSON 顶层结构)。
@@ -123,7 +139,7 @@ pub struct RelayPayload {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_config_resilient"
     )]
-    pub config: Option<AppConfig>,
+    pub config: Option<RelayDisplayConfig>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -134,6 +150,7 @@ pub struct RelayPayload {
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
+    pub relay_operation: tokio::sync::Mutex<()>,
     pub statuses: Mutex<HashMap<String, ServiceStatus>>,
     pub last_alert_at: Mutex<HashMap<String, DateTime<Utc>>>,
     pub active_alert_keys: Mutex<HashMap<String, HashSet<String>>>,
@@ -164,6 +181,7 @@ impl AppState {
         }
         let state = AppState {
             config: Mutex::new(config),
+            relay_operation: tokio::sync::Mutex::new(()),
             statuses: Mutex::new(statuses),
             last_alert_at: Mutex::new(HashMap::new()),
             active_alert_keys: Mutex::new(HashMap::new()),
@@ -515,30 +533,59 @@ impl AppState {
     }
 
     // 中转模式单次拉取核心逻辑(无 AppHandle 依赖,便于 single-flight 与 401/离线单测)。
-    pub async fn refresh_relay_once(&self, relay: &RelayConfig) -> Vec<(String, String)> {
+    // 返回 (待发桌面告警列表, 是否同步更新了本地展示配置)。
+    pub async fn refresh_relay_once(&self, relay: &RelayConfig) -> (Vec<(String, String)>, bool) {
         #[allow(unused_mut)]
         let mut pending = Vec::new();
+        let mut config_changed = false;
         #[cfg(not(mobile))]
         let pending_ref = &mut pending;
+        let config_changed_ref = &mut config_changed;
         self.run_single_flight(|| async move {
+            let _operation = self.relay_operation.lock().await;
             match fetchers::fetch_relay(relay).await {
                 Ok(payload) => {
-                    let applied = self.apply_relay_payload(payload.clone());
-                    if applied {
-                        cache::write_relay_payload(&payload);
-                        let lu = payload
-                            .ts
-                            .as_deref()
-                            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                            .map(|dt| dt.with_timezone(&Utc))
-                            .unwrap_or_else(Utc::now);
-                        *self.last_updated.lock().unwrap() = Some(lu);
-                        #[cfg(not(mobile))]
-                        {
-                            *pending_ref = self.evaluate_relay_alerts(&payload.services, true);
+                    // 若拉取期间用户已重新配对新中转地址/密钥,丢弃过期响应。
+                    {
+                        let current_relay = self.config.lock().unwrap().relay.clone();
+                        if current_relay.as_ref() != Some(relay) {
+                            return;
                         }
-                    } else {
+                    }
+                    if payload.config.is_none() && payload.services.is_empty() {
+                        if let Some(routing) = payload.routing {
+                            *self.routing.lock().unwrap() = Some(routing);
+                        }
                         self.mark_relay_stale_with_error("中转返回空服务列表，保留上次数据");
+                        return;
+                    }
+                    // 融合十月配对展示配置同步(merged_config 已内置空 services 防覆写保护)。
+                    {
+                        let mut config = self.config.lock().unwrap();
+                        if config.relay.as_ref() != Some(relay) {
+                            return;
+                        }
+                        let next = crate::pairing::merged_config(&config, relay.clone(), &payload);
+                        if *config != next && config_store::save(&next).is_ok() {
+                            *config = next;
+                            *config_changed_ref = true;
+                        }
+                    }
+                    if !payload.services.is_empty() {
+                        *self.relay_snapshots.lock().unwrap() = Some(payload.services.clone());
+                    }
+                    *self.routing.lock().unwrap() = payload.routing.clone();
+                    cache::write_relay_payload(&payload);
+                    let lu = payload
+                        .ts
+                        .as_deref()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .unwrap_or_else(Utc::now);
+                    *self.last_updated.lock().unwrap() = Some(lu);
+                    #[cfg(not(mobile))]
+                    {
+                        *pending_ref = self.evaluate_relay_alerts(&payload.services, true);
                     }
                 }
                 Err(e) => {
@@ -551,7 +598,7 @@ impl AppState {
             }
         })
         .await;
-        pending
+        (pending, config_changed)
     }
 
     // 全量刷新:带 single-flight 防并发重复请求;对中转/直连分别处理并 emit("usage-updated")。
@@ -559,7 +606,10 @@ impl AppState {
         // 中转模式:从 Mac 拉快照,跳过本地取数。
         let relay = self.config.lock().unwrap().relay.clone();
         if let Some(r) = relay.filter(|r| r.enabled) {
-            let pending = self.refresh_relay_once(&r).await;
+            let (pending, config_changed) = self.refresh_relay_once(&r).await;
+            if config_changed {
+                let _ = app.emit("config-updated", ());
+            }
             #[cfg(not(mobile))]
             for (title, body) in pending {
                 let _ = app
@@ -595,6 +645,7 @@ impl AppState {
         #[cfg(not(mobile))]
         {
             self.run_single_flight(|| async move {
+                let _operation = self.relay_operation.lock().await;
                 // 1) 锁取需要的 enabled 配置克隆,随即放锁。
                 let services = {
                     let config = self.config.lock().unwrap();
@@ -858,7 +909,7 @@ mod tests {
         // 预置缓存
         let u = crate::models::Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: Some("Pro".into()),
             windows: vec![crate::models::UsageWindow {
                 label: "周".into(),
@@ -999,6 +1050,7 @@ mod tests {
                         balance: None,
                         api_info: None,
                         reset_credits: None,
+                        codex_credits: None,
                     },
                 },
             },
@@ -1023,6 +1075,7 @@ mod tests {
                         balance: None,
                         api_info: None,
                         reset_credits: None,
+                        codex_credits: None,
                     },
                 },
             },

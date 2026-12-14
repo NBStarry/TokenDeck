@@ -23,9 +23,9 @@ Android 端基于 Tauri 2 移动端，复用 `tauri/` 下的 Svelte 前端 + Rus
   brew install --cask android-commandlinetools
   export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
   yes | sdkmanager --licenses
-  sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.1" "ndk;27.2.12479018"
+  sdkmanager "platform-tools" "platforms;android-36" "build-tools;35.0.1" "ndk;27.2.12479018"
   ```
-  （也可装 Android Studio，用其自带 SDK Manager 装同样的 platform-35 / build-tools / NDK r27c。）
+  （也可装 Android Studio，用其自带 SDK Manager 装同样的 platform-36 / build-tools / NDK r27c。）
 
 - **环境变量**（写进 `~/.zprofile` 或 `~/.zshenv`，按实际 NDK 版本号调整）：
   ```bash
@@ -89,7 +89,7 @@ npx tauri android build --debug --target aarch64
 ```
 
 构建相关常量：identifier/applicationId = `app.usagedashboard`；
-compile SDK 35；NDK r27c（27.2.12479018）。
+compile SDK 36；NDK r27c（27.2.12479018）。
 
 > 验证：Windows 与 macOS 均已产出 aarch64 debug APK
 > (`app/build/outputs/apk/universal/debug/app-universal-debug.apk`，debug 未裁剪 ~174MB)。
@@ -242,8 +242,24 @@ PhanRouter 卡片正常显示真实余额/消耗/请求数/模型,设置页可�
 
 ## Mac 多账户与 API 中转适配
 
+- Phanthy Code 从 Mac 同步两组每日额度：云桌面／服务器、非云端。App 显示已用、剩余、总额、比例和本地重置时间；单／双渠道组件紧凑显示两池剩余／总额。黄色表示历史缓存，红色表示错误。请先在 Mac 的官方 Phanthy 客户端登录；手机不保存该 OAuth 凭据，不提供独立取数。Mac 必须保持运行且网络可达。
+- Mac 优先读取官方钥匙串，读取不到时使用 `~/.phanthy-code/.credentials.json`；支持启动环境中的 `PHANTHY_CONFIG_DIR`。实际额度刷新会在到期前60秒或已过期时，使用官方 refresh token 自动续期一次，并保存到原官方存储；缺少 refresh token 时仍需官方客户端登录。只读授权检查不续期、不写入。Phanthy 使用官方客户端同样采用的系统工具路径。读取前检查钥匙串已解锁、条目已信任系统工具且分区允许访问，不修改权限。续期使用官方目录锁，保存前检查外部更新，保存后回读核对。钥匙串锁定时请先解锁；续期被拒绝或保存验证失败时，请通过官方客户端检查登录；网络失败或存储正忙时，请稍后刷新。下次刷新会重新读取凭据。渠道首次接入默认启用，可在 Mac 设置关闭；已有渠道顺序和设置保留。额度来自接口，不使用固定上限。
+
 - 新版接收 `isCurrentAccount`、`resetCredits`、`apiInfo`，兼容没有这些字段的旧 Mac 快照。
 - Codex 按 Mac 的稳定账号 ID 和排序显示，当前账号标为“当前使用”；周额度不再被手机解释为 5 小时。重置次数与每条到期时间在 App 展示，时间按手机本地时区显示。
 - DeepSeek 显示分币种总余额、充值余额和赠金；易云显示查询状态与授权模型，明确暂无额度查询。不在手机保存这两家的 API Key，不新增直接取数或 Mac CLI 切换功能。
 - 单/双渠道小组件支持这两类新卡片，Codex 展示重置次数与最近到期摘要。多币种/完整到期列表在 App 查看；缓存数据标为“上次数据”。原有 `codex` 小组件需重新选择具体账号，新绑定按账号 ID 保留。
 - 校验：`npm run check`、`npm run test:relay`、`cargo test --manifest-path src-tauri/Cargo.toml`；Android 构建沿用上文流程。构建完成不代表手机安装或现场验收完成。
+
+
+## 扫码连接 Mac（首次使用）
+
+1. Mac TokenDeck → 设置 → 连接手机，选择 Tailscale 或同一局域网，点击“生成配对二维码”。
+2. 新安装 Android App 显示连接引导，点击“扫码连接 Mac”，允许相机权限并扫描二维码。已有配置可在设置中重新扫码。
+3. 连接验证成功后自动保存中转地址与密钥，同步渠道/账号列表、顺序、显示项目、刷新周期和告警设置，并显示用量。后续刷新继续跟随 Mac；手机设置不再提供无效的本地渠道编辑。告警计算与账号管理仍由 Mac 完成。
+
+无需复制 API Key 或 OAuth 登录凭证；这些内容及桌面凭证路径不会同步。配对二维码包含中转访问密钥，请勿分享。不能使用相机时，可在 Mac 复制配对码，在手机展开“无法扫码？粘贴配对码”。兼容旧版 url/secret JSON 二维码。
+
+失败配对不会覆盖原配置。无效二维码、相机权限被拒、取消扫码与网络失败均提供重试入口。扫码不能替代网络连接：跨网络需两台设备连接同一 Tailscale 网络；局域网方式需互通，Mac App 必须保持运行。
+
+验证命令：Swift RelayPairingTests、npm run check、npm run test:relay、cargo test --manifest-path src-tauri/Cargo.toml，以及 Android arm64 release 构建。真机验收另行记录。

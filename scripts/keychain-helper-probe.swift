@@ -44,6 +44,16 @@ case "verify":
     precondition(denied["status"] as? Int == -50)
     let claudeWrite = try request("write", service: "Claude Code-credentials", data: expected)
     precondition(claudeWrite["status"] as? Int == -50)
+    for service in ["phanthy code-credentials", "phanthy code-credentials-0123abcd"] {
+        for operation in ["write", "delete"] {
+            let denied = try request(operation, service: service, data: expected)
+            precondition(denied["status"] as? Int == -50)
+        }
+        let missing = try request("read", service: service)
+        precondition(missing["status"] as? Int == Int(errSecItemNotFound))
+    }
+    let invalidPhanthy = try request("read", service: "phanthy code-credentials-arbitrary")
+    precondition(invalidPhanthy["status"] as? Int == -50)
     let rotated = try request("write", data: expected)
     precondition(rotated["status"] as? Int == 0)
 case "delete":

@@ -24,21 +24,30 @@ enum AppConfigStore {
         if fm.fileExists(atPath: configURL.path) {
             if let data = try? Data(contentsOf: configURL),
                var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+                addPhanthyIfNeeded(&cfg)
                 ensureBuiltInAntigravityServices(&cfg, defaultEnabled: antigravityExists)
                 return cfg
             }
             // 配置存在但损坏：保留 .bak 备份，绝不静默覆盖原文件。
             backupCorruptedConfig(at: configURL)
             var fallback = AppConfig.default
+            addPhanthyIfNeeded(&fallback)
             ensureBuiltInAntigravityServices(&fallback, defaultEnabled: antigravityExists)
             return fallback
         }
 
         // 文件确实不存在：写入默认配置并返回。
         var def = AppConfig.default
+        addPhanthyIfNeeded(&def)
         ensureBuiltInAntigravityServices(&def, defaultEnabled: antigravityExists)
         try? save(def, to: configURL)
         return def
+    }
+
+    static func addPhanthyIfNeeded(_ config: inout AppConfig) {
+        guard !config.services.contains(where: { $0.id == "phanthy-code" || $0.fetcher == .phanthyCode }) else { return }
+        config.services.append(ServiceConfig(id: "phanthy-code", title: "Phanthy Code", accent: "#7C5CFC",
+                                             category: .apiUsage, fetcher: .phanthyCode))
     }
 
     static func save(_ cfg: AppConfig) throws {

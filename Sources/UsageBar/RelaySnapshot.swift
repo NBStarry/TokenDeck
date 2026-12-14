@@ -7,18 +7,26 @@ import Foundation
 private struct RelayPayload: Encodable {
     let ts: String?
     let services: [RelayService]
+    let config: RelayDisplayConfig?
     let routing: QuotaRoutingSnapshot?
 
     enum CodingKeys: String, CodingKey {
-        case ts, services, routing
+        case ts, services, config, routing
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(ts, forKey: .ts)
         try c.encode(services, forKey: .services)
+        try c.encodeIfPresent(config, forKey: .config)
         try c.encodeIfPresent(routing, forKey: .routing)
     }
+}
+
+private struct RelayDisplayConfig: Encodable {
+    let refreshSeconds: Int
+    let alerts: UsageAlertConfig
+    let services: [RelayConfig]
 }
 
 private struct RelayConfig: Encodable {
@@ -47,6 +55,7 @@ private struct RelayUsage: Encodable {
     let plan: String?; let windows: [RelayWindow]; let balance: RelayBalance?
     let apiInfo: APIInfo?
     let resetCredits: RelayResetCredits?
+    let codexCredits: CodexCredits?
 }
 // status: { kind, usage?, fetchedAt?, cachedAt?, error?, message? }
 private struct RelayStatus: Encodable {
@@ -126,6 +135,7 @@ private func fetcherString(_ f: FetcherKind) -> String {
     case .newAPI:      return "newAPI"
     case .deepseek: return "deepseek"
     case .yicloud: return "yicloud"
+    case .phanthyCode: return "phanthyCode"
     case .openRouter: return "unsupported" // Older mobile decoders must still accept the snapshot.
     case .unsupported: return "unsupported"
     }
@@ -139,7 +149,7 @@ private func mapConfig(_ c: ServiceConfig) -> RelayConfig {
         accent: c.accent,
         category: categoryString(c.category),
         fetcher: fetcherString(c.fetcher),
-        credentialFile: c.fetcher == .codexWham ? nil : c.credentialFile,
+        credentialFile: nil,
         enabled: c.enabled,
         display: c.display
     )
@@ -160,6 +170,9 @@ private func mapUsage(_ u: Usage) -> RelayUsage {
         resetCredits: u.resetCredits.map { r in
             RelayResetCredits(availableCount: r.availableCount, applicableCount: r.applicableCount,
                               credits: r.credits?.map { RelayResetCredit(expiresAt: iso($0.expiresAt), applicable: $0.applicable) })
+        },
+        codexCredits: u.codexCredits.map {
+            CodexCredits(balance: finiteOptional($0.balance), unlimited: $0.unlimited)
         })
 }
 
@@ -180,6 +193,7 @@ private func mapStatus(_ s: ServiceStatus) -> RelayStatus {
 func encodeRelayPayloadJSON(
     states: [ServiceRuntime],
     lastUpdated: Date?,
+    config: AppConfig? = nil,
     routing: QuotaRoutingSnapshot? = nil
 ) throws -> Data {
     let payload = RelayPayload(
@@ -189,6 +203,13 @@ func encodeRelayPayloadJSON(
                 config: mapConfig($0.config),
                 status: mapStatus($0.status),
                 isCurrentAccount: $0.isCurrentAccount
+            )
+        },
+        config: config.map { settings in
+            RelayDisplayConfig(
+                refreshSeconds: settings.refreshSeconds,
+                alerts: settings.alerts,
+                services: states.map { mapConfig($0.config) } + settings.services.filter { !$0.enabled }.map(mapConfig)
             )
         },
         routing: routing?.sanitized()
@@ -202,9 +223,10 @@ func encodeRelayPayloadJSON(
 func relayPayloadJSON(
     states: [ServiceRuntime],
     lastUpdated: Date?,
+    config: AppConfig? = nil,
     routing: QuotaRoutingSnapshot? = nil
 ) -> Data {
-    (try? encodeRelayPayloadJSON(states: states, lastUpdated: lastUpdated, routing: routing)) ?? Data()
+    (try? encodeRelayPayloadJSON(states: states, lastUpdated: lastUpdated, config: config, routing: routing)) ?? Data()
 }
 
 /// 按版本号懒序列化的中转快照缓存：状态变更仅递增版本号，无手机拉取时零编码开销。
@@ -212,7 +234,20 @@ final class RelaySnapshotCache: @unchecked Sendable {
     struct Input {
         let states: [ServiceRuntime]
         let lastUpdated: Date?
+        let config: AppConfig?
         let routing: QuotaRoutingSnapshot?
+
+        init(
+            states: [ServiceRuntime],
+            lastUpdated: Date?,
+            config: AppConfig? = nil,
+            routing: QuotaRoutingSnapshot? = nil
+        ) {
+            self.states = states
+            self.lastUpdated = lastUpdated
+            self.config = config
+            self.routing = routing
+        }
     }
 
     private let lock = NSLock()
@@ -235,6 +270,7 @@ final class RelaySnapshotCache: @unchecked Sendable {
             try encodeRelayPayloadJSON(
                 states: input.states,
                 lastUpdated: input.lastUpdated,
+                config: input.config,
                 routing: input.routing
             )
         }
@@ -243,9 +279,14 @@ final class RelaySnapshotCache: @unchecked Sendable {
         self.encoder = encoder
     }
 
-    func update(states: [ServiceRuntime], lastUpdated: Date?, routing: QuotaRoutingSnapshot?) {
+    func update(
+        states: [ServiceRuntime],
+        lastUpdated: Date?,
+        config: AppConfig? = nil,
+        routing: QuotaRoutingSnapshot?
+    ) {
         lock.lock()
-        latestInput = Input(states: states, lastUpdated: lastUpdated, routing: routing)
+        latestInput = Input(states: states, lastUpdated: lastUpdated, config: config, routing: routing)
         version &+= 1
         lock.unlock()
     }

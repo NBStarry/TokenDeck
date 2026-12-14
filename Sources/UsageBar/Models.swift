@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Darwin
 
 /// 轻量文件指纹（单次 stat() 系统调用，避免轮询期读盘或解码）。
@@ -133,12 +134,44 @@ struct ResetCredits: Codable {
     let credits: [ResetCredit]?
 }
 
+struct CodexCredits: Codable {
+    let balance: Double?
+    let unlimited: Bool
+
+    static func parse(_ value: Any?) -> CodexCredits? {
+        guard let raw = value as? [String: Any] else { return nil }
+        let unlimited = (raw["unlimited"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+        let balance: Double?
+        if let number = raw["balance"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            balance = number.doubleValue
+        } else if let text = raw["balance"] as? String {
+            balance = Double(text)
+        } else { balance = nil }
+        return CodexCredits(balance: balance.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }, unlimited: unlimited)
+    }
+
+    var amountText: String {
+        if unlimited { return "不限额" }
+        guard let balance, balance.isFinite, balance >= 0 else { return "暂不可用" }
+        let number = balance.formatted(.number.precision(.significantDigits(1...15)))
+        return number + " credits"
+    }
+    var displayText: String { "剩余额度 · " + amountText }
+    var inlineText: String {
+        if unlimited { return "额度不限额" }
+        guard let balance, balance.isFinite, balance >= 0 else { return "额度暂不可用" }
+        return "余" + balance.rounded().formatted(.number.precision(.fractionLength(0))) + " credits"
+    }
+    var summaryText: String { unlimited ? "不限额" : balance == nil ? "剩余额度暂不可用" : "余" + amountText }
+}
+
 // 一个服务的归一化用量。windows 用于用量窗口型(Claude/Codex/Antigravity),balance 用于余额型(PhanRouter)。
 struct Usage {
     let plan: String?
     let windows: [UsageWindow]
     let balance: BalanceInfo?
     let resetCredits: ResetCredits?
+    let codexCredits: CodexCredits?
     let apiInfo: APIInfo?
     let observedAt: Date?
     let staleMessage: String?
@@ -148,6 +181,7 @@ struct Usage {
          windows: [UsageWindow] = [],
          balance: BalanceInfo? = nil,
          resetCredits: ResetCredits? = nil,
+         codexCredits: CodexCredits? = nil,
          apiInfo: APIInfo? = nil,
          observedAt: Date? = nil,
          staleMessage: String? = nil,
@@ -155,6 +189,7 @@ struct Usage {
         self.plan = plan
         self.windows = windows
         self.balance = balance
+        self.codexCredits = codexCredits
         self.resetCredits = resetCredits
         self.apiInfo = apiInfo
         self.observedAt = observedAt
@@ -201,6 +236,7 @@ enum FetcherKind: String, Codable {
     case deepseek
     case yicloud
     case openRouter
+    case phanthyCode
     case unsupported
 }
 
@@ -368,8 +404,10 @@ enum DisplayContent: String, CaseIterable, Identifiable {
 
     static func options(for config: ServiceConfig) -> [DisplayContent] {
         switch config.fetcher {
+        case .codexWham: return [.plan, .fiveHour, .weekly, .balance, .resetCountdown, .updatedAt]
         case .deepseek: return [.balance, .updatedAt]
         case .openRouter: return [.balance, .used, .updatedAt]
+        case .phanthyCode: return [.balance, .used, .resetCountdown, .updatedAt]
         case .yicloud: return [.models, .updatedAt]
         default: return options(for: config.category)
         }

@@ -107,6 +107,7 @@ pub fn parse_claude(v: &Value, status: u16) -> Result<Usage, String> {
     Ok(Usage {
         api_info: None,
         reset_credits: None,
+        codex_credits: None,
         plan,
         windows,
         balance: None,
@@ -224,6 +225,7 @@ pub fn parse_codex(v: &Value, status: u16) -> Result<Usage, String> {
     Ok(Usage {
         api_info: None,
         reset_credits: None,
+        codex_credits: crate::models::CodexCredits::parse(&data["credits"]),
         plan,
         windows,
         balance: None,
@@ -422,7 +424,7 @@ pub async fn fetch_service(cfg: &ServiceConfig) -> Result<Usage, String> {
         FetcherKind::ClaudeOauth => fetch_claude().await,
         FetcherKind::CodexWham => fetch_codex().await,
         FetcherKind::NewApi => fetch_newapi(cfg).await,
-        FetcherKind::Deepseek | FetcherKind::Yicloud => Err("请通过 Mac 中转查看此渠道".into()),
+        FetcherKind::Deepseek | FetcherKind::Yicloud | FetcherKind::PhanthyCode => Err("请通过 Mac 中转查看此渠道".into()),
         FetcherKind::Unsupported => Err(format!("{} 暂不支持自动取数", cfg.title)),
     }
 }
@@ -525,7 +527,7 @@ async fn fetch_newapi(cfg: &ServiceConfig) -> Result<Usage, String> {
 
     Ok(Usage {
         api_info: None,
-        reset_credits: None,
+        reset_credits: None, codex_credits: None,
         plan: None,
         windows: Vec::new(),
         balance: Some(BalanceInfo {
@@ -559,9 +561,42 @@ mod tests {
     }
 
     #[test]
+    fn claude_ignores_codex_credits_fields() {
+        let input = json!({
+            "five_hour": {"utilization": 20},
+            "credits": {"balance": "12345.6789", "unlimited": true, "has_credits": true}
+        });
+        let usage = parse_claude(&input, 200).unwrap();
+        assert!(usage.codex_credits.is_none());
+        assert_eq!(usage.windows[0].pct, 20.0);
+    }
+
+    #[test]
     fn claude_401_is_expired_error() {
         let v = json!({});
         assert!(parse_claude(&v, 401).unwrap_err().contains("过期"));
+    }
+
+    #[test]
+    fn codex_purchased_credits_are_independent_and_validated() {
+        let base = json!({"primary_window": {"used_percent": 30}});
+        assert!(parse_codex(&base, 200).unwrap().codex_credits.is_none());
+        for value in [json!(12345), json!("12345.6789"), json!(0), json!("0.125"), json!("1e-20"), json!(f64::from_bits(1))] {
+            let mut input = base.clone();
+            input["credits"] = json!({"balance": value, "has_credits": false});
+            let usage = parse_codex(&input, 200).unwrap();
+            assert!(usage.codex_credits.unwrap().balance.is_some());
+            assert!(usage.balance.is_none());
+            assert_eq!(usage.windows[0].pct, 30.0);
+        }
+        for value in [json!(true), json!(false), json!(-1), json!(""), json!("NaN"), json!("inf"), json!(null)] {
+            let mut input = base.clone();
+            input["credits"] = json!({"balance": value, "has_credits": false});
+            assert!(parse_codex(&input, 200).unwrap().codex_credits.unwrap().balance.is_none());
+        }
+        let mut input = base;
+        input["credits"] = json!({"balance": -1, "unlimited": true});
+        assert!(parse_codex(&input, 200).unwrap().codex_credits.unwrap().unlimited);
     }
 
     #[test]

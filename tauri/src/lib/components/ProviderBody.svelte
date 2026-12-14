@@ -10,8 +10,10 @@
     return reset;
   }
 
-  function formatQuota(value: number): string {
-    return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  function formatQuotaReset(raw: string): string {
+    if (!raw) return '';
+    const date = new Date(raw);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : raw;
   }
 </script>
 
@@ -50,24 +52,27 @@
   {/if}
 
   {#if info.quotas}
-    <div class="section">
-      {#each info.quotas as quota (quota.id)}
-        <div class="quota-row">
-          <span class="label-title">{quota.name}</span>
-          {#if display.balance}
-            <strong class="metric-quota tabular" style:color={accent}>
-              余 {formatQuota(quota.remaining)} / {formatQuota(quota.total)}
-            </strong>
-          {/if}
-          {#if display.used}
-            <small class="tabular">已用 {formatQuota(quota.used)}</small>
-          {/if}
-        </div>
-      {/each}
-      {#if !display.balance && !display.used}
-        <small>额度展示已关闭</small>
-      {/if}
-    </div>
+    {#each info.quotas as quota (quota.id)}
+      <div class="quota">
+        <span>{quota.name} · 每日额度</span>
+        {#if display.balance}
+          <span class="tabular" style:color={accent}>
+            剩余 {quota.remaining.toLocaleString()} / {quota.total.toLocaleString()}
+          </span>
+        {/if}
+        {#if display.used}
+          <small class="tabular">
+            已用 {quota.used.toLocaleString()} · {quota.total > 0 ? `${Math.min(100, Math.max(0, (quota.used / quota.total) * 100)).toFixed(1)}%` : '比例不可用'}
+          </small>
+        {/if}
+        {#if display.resetCountdown && quota.resetsAt}
+          <small class="tabular">重置：{formatQuotaReset(quota.resetsAt)}</small>
+        {/if}
+      </div>
+    {/each}
+    {#if !display.balance && !display.used}
+      <small>额度展示已关闭</small>
+    {/if}
   {/if}
 
   {#if info.balances}
@@ -111,10 +116,10 @@
 .provider,
 .section,
 .balance,
-.quota-row {
+.quota {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   font-size: 12px;
   color: #D8D8DA;
 }
@@ -133,11 +138,6 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 1.25;
-}
-
-.metric-quota {
-  font-size: 15px;
-  font-weight: 600;
 }
 
 .tabular {

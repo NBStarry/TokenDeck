@@ -1,5 +1,9 @@
 # TokenDeck · AI 用量控制台
 
+开发入口：[项目状态与任务](STATUS.md) · [统一开发规范](../StarryBei-ai-config/workflow/v0.2.0/README.md)
+
+需求统一交给总管。新任务由产品、架构、开发和独立测试分别处理；总管确认设计、安排最多三轮自动返工，并在当前会话及飞书机器人私聊同步三个确认节点。通知标明设备、会话与产物入口。旧任务和已有绑定保持原流程；用户无需创建开发会话、绑定角色或复制需求。
+
 <p align="center">
   <a href="https://www.apple.com/macos/"><img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white"></a>
   <a href="https://www.swift.org/"><img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white"></a>
@@ -47,7 +51,7 @@ open /Applications/TokenDeck.app
 
 启动和自动刷新不弹出钥匙串授权框；需要授权时，在设置中点击“授权钥匙串访问”。首次启用助手时，现有条目可能需要逐项选择“始终允许”；助手自身升级或签名改变后也可能需要重新授权。授权后会启动新的无交互助手逐项验证，只有读取全部成功才报告授权完成。助手与主应用相互检查签名，凭证只经匿名管道传输，不保存系统密码，不放宽钥匙串 ACL。仍保留每个账号独立的凭证条目；服务器令牌过期需另外登录。
 
-授权期间界面继续可用。菜单栏图标右键可开启基于 `SMAppService` 的开机自启。
+授权期间界面与手机配对继续可用。如果 Mac 开启防火墙，还需允许 `/Applications/TokenDeck.app` 接受传入连接（系统设置 → 网络 → 防火墙 → 选项）；无需关闭防火墙。菜单栏图标右键可开启基于 `SMAppService` 的开机自启。
 
 从旧名 `TokenUsageDashboard.app` 升级时，先在旧 App 中关闭开机自启并退出，再安装
 `TokenDeck.app`，最后重新开启一次开机自启。两者沿用同一 Bundle ID，但不应同时保留为登录项。

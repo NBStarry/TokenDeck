@@ -11,9 +11,15 @@ export type FetcherKind =
   | 'newAPI'
   | 'deepseek'
   | 'yicloud'
+  | 'phanthyCode'
   | 'openRouter'
   | 'antigravityLocal'
   | 'unsupported';
+
+export interface CodexCredits {
+  balance: number | null;
+  unlimited: boolean;
+}
 
 // models.rs: UsageAlertRule
 export type UsageAlertRule =
@@ -75,6 +81,7 @@ export interface Usage {
   balance: BalanceInfo | null;
   apiInfo?: APIInfo | null;
   resetCredits?: ResetCredits | null;
+  codexCredits?: CodexCredits | null;
 }
 
 // models.rs: ServiceDisplayOptions — all five_hour→fiveHour, reset_countdown→resetCountdown, etc.

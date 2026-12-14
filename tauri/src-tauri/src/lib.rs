@@ -8,6 +8,7 @@ mod fetchers;
 mod http;
 mod models;
 mod paths;
+mod pairing;
 mod state;
 #[cfg(desktop)]
 mod tray;
@@ -98,6 +99,9 @@ pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
 
+    #[cfg(mobile)]
+    { builder = builder.plugin(tauri_plugin_barcode_scanner::init()); }
+
     // 开机自启仅桌面端有意义(LaunchAgent / Windows 注册表),移动端无此概念。
     #[cfg(desktop)]
     {
@@ -127,6 +131,7 @@ pub fn run() {
             commands::set_window_alert_rule,
             commands::set_alert_cooldown_minutes,
             commands::set_relay_config,
+            commands::pair_relay,
             commands::request_pin_widget,
             commands::request_pin_double_widget,
             commands::is_mobile,

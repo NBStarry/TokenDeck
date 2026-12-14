@@ -8,8 +8,11 @@ try {
   const { default: Card } = await server.ssrLoadModule('/src/lib/components/ServiceCard.svelte');
   const { default: RoutingCard } = await server.ssrLoadModule('/src/lib/components/RoutingCard.svelte');
   const { default: SettingsView } = await server.ssrLoadModule('/src/lib/components/SettingsView.svelte');
-  const { config: configStore } = await server.ssrLoadModule('/src/lib/store.ts');
+  const { default: Pairing } = await server.ssrLoadModule('/src/lib/components/PairingView.svelte');
+  const { default: Page } = await server.ssrLoadModule('/src/routes/+page.svelte');
+  const { config: configStore, mobile: mobileStore } = await server.ssrLoadModule('/src/lib/store.ts');
   const { cardSummary, cardSummarySegments } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
+  const { creditAmount } = await server.ssrLoadModule('/src/lib/codexCredits.ts');
   const { displayAccent, resetCountdown, isUnstartedFiveHourWindow } = await server.ssrLoadModule('/src/lib/theme.ts');
 
   const appHtml = await readFile('src/app.html', 'utf8');
@@ -32,16 +35,18 @@ try {
     return found;
   };
 
-  // ---- Existing relay fixture rendering checks ----
+  // ---- Existing relay fixture rendering checks (Codex, DeepSeek, YiCloud, Phanthy) ----
   const codexA = byId('codex-synthetic-a');
   const codexB = byId('codex-synthetic-b');
   const deepseek = byId('deepseek');
   const yicloud = byId('yicloud');
+  const phanthy = byId('phanthy-code');
 
   const htmlCodexA = render(Card, { props: { snapshot: codexA } }).body;
   const htmlCodexB = render(Card, { props: { snapshot: codexB } }).body;
   const htmlDeepSeek = render(Card, { props: { snapshot: deepseek } }).body;
   const htmlYiCloud = render(Card, { props: { snapshot: yicloud } }).body;
+  const htmlPhanthy = render(Card, { props: { snapshot: phanthy } }).body;
 
   assert.match(htmlCodexA, /当前使用/);
   assert.match(htmlCodexA, /剩余 2 次/);
@@ -55,6 +60,23 @@ try {
   assert.match(htmlYiCloud, /暂无|暂不提供额度查询/);
   assert.match(htmlYiCloud, /Kimi-K3/);
 
+  // Phanthy dual quotas rendering
+  assert.match(htmlPhanthy, /云桌面／服务器/);
+  assert.match(htmlPhanthy, /非云端/);
+  assert.match(htmlPhanthy, /874\.5/);
+  assert.match(htmlPhanthy, /12\.6%/);
+  assert.match(htmlPhanthy, /重置：/);
+  assert.doesNotMatch(htmlPhanthy, /5 小时|周额度/);
+  assert.match(htmlPhanthy, /aria-expanded="true"/);
+
+  const quotaStale = structuredClone(phanthy);
+  quotaStale.status.kind = 'stale';
+  quotaStale.status.cachedAt = quotaStale.status.fetchedAt;
+  quotaStale.status.error = '认证失败';
+  assert.match(render(Card, { props: { snapshot: quotaStale } }).body, /刷新失败/);
+  quotaStale.status.usage.apiInfo.quotas[0].total = 0;
+  assert.match(render(Card, { props: { snapshot: quotaStale } }).body, /比例不可用/);
+
   const emptyModels = structuredClone(yicloud);
   emptyModels.status.usage.apiInfo.models = [];
   assert.match(render(Card, { props: { snapshot: emptyModels } }).body, /暂无授权模型/);
@@ -63,92 +85,78 @@ try {
   delete unavailableCredits.status.usage.resetCredits.credits;
   assert.match(render(Card, { props: { snapshot: unavailableCredits } }).body, /到期明细暂不可用/);
 
-  // Codex with 5h + weekly hidden but resetCredits present should NOT display "无可展示内容"
-  const creditsOnly = structuredClone(codexA);
-  creditsOnly.config.display = { ...display, fiveHour: false, weekly: false };
-  const htmlCreditsOnly = render(Card, { props: { snapshot: creditsOnly } }).body;
-  assert.match(htmlCreditsOnly, /剩余 2 次/);
-  assert.doesNotMatch(htmlCreditsOnly, /无可展示内容/);
-
   // ---- cardSummary plain-text backward compatibility ----
-  const quotaStatus = {
-    kind: 'ok',
-    fetchedAt: '2030-01-01T00:00:00Z',
-    usage: {
-      plan: null,
-      windows: [],
-      balance: null,
-      apiInfo: {
-        quotas: [
-          { id: 'cloud_desktop', name: '云桌面／服务器', used: 125.5, remaining: 874.5, total: 1000, resetsAt: '' },
-          { id: 'non_cloud', name: '非云端', used: 20, remaining: 0, total: 20, resetsAt: '' },
-        ],
-      },
-    },
-  };
-  assert.match(cardSummary(quotaStatus, display), /云余874.5.*非云余0/);
-  assert.match(cardSummary({ ...quotaStatus, kind: 'stale', cachedAt: null, error: 'offline' }, display), /^缓存/);
+  assert.match(cardSummary(phanthy.status, display), /云余874\.5.*非云余0/);
+  assert.match(cardSummary(quotaStale.status, display), /^缓存/);
   assert.equal(cardSummary({ kind: 'loading' }, display), '加载中…');
   assert.equal(cardSummary({ kind: 'error', message: 'failure' }, display), '加载失败');
-  assert.equal(cardSummary(quotaStatus, { ...display, balance: false, used: false }), '额度已隐藏');
+  assert.equal(cardSummary(phanthy.status, { ...display, balance: false, used: false }), '额度已隐藏');
   assert.match(cardSummary(deepseek.status, display), /CNY.*USD/);
   assert.equal(
-    cardSummary({ kind: 'ok', fetchedAt: '2030-01-01T00:00:00Z', usage: { plan: null, windows: [], balance: { balance: 0.04, used: 0, currency: '$', requestCount: null, models: [] } } }, display),
+    cardSummary(
+      {
+        kind: 'ok',
+        fetchedAt: '2030-01-01T00:00:00Z',
+        usage: {
+          plan: null,
+          windows: [],
+          balance: { balance: 0.04, used: 0, currency: '$', requestCount: null, models: [] },
+        },
+      },
+      display
+    ),
     '余$0.04'
   );
 
+  // ---- Codex Credits rendering & helpers (oct-ui-baseline) ----
+  for (const balance of [0.125, 1e-20, Number.MIN_VALUE]) {
+    assert.notEqual(creditAmount({ balance, unlimited: false }), '0 credits');
+  }
+  for (const balance of [null, -1, NaN, Infinity, true]) {
+    assert.equal(creditAmount({ balance, unlimited: false }), '暂不可用');
+  }
+  assert.equal(creditAmount({ balance: -1, unlimited: true }), '不限额');
+  assert.equal(creditAmount({ balance: 0, unlimited: false }), '0 credits');
+
+  assert.match(htmlCodexA, /余12,345\.6789 credits/);
+  assert.match(htmlCodexB, /剩余额度.*暂不可用/);
+  assert.doesNotMatch(htmlDeepSeek, /剩余额度/);
+  assert.match(cardSummary(codexA.status, display, true), /周.*余12,345\.6789 credits/);
+  assert.doesNotMatch(cardSummary(codexA.status, { ...display, balance: false }, true), /credits/);
+
+  const hiddenCredits = structuredClone(codexA);
+  hiddenCredits.config.display.balance = false;
+  assert.doesNotMatch(render(Card, { props: { snapshot: hiddenCredits } }).body, /剩余额度/);
+
+  const hiddenWindowsWithCodexCredits = structuredClone(codexA);
+  hiddenWindowsWithCodexCredits.config.display.fiveHour = false;
+  hiddenWindowsWithCodexCredits.config.display.weekly = false;
+  const noWindowsHTML = render(Card, { props: { snapshot: hiddenWindowsWithCodexCredits } }).body;
+  assert.match(noWindowsHTML, /剩余额度/);
+  assert.doesNotMatch(noWindowsHTML, /无可展示内容|window-header/);
+
+  // Codex with 5h + weekly + balance hidden, only resetCredits visible -> must NOT say "无可展示内容"
+  const resetCreditsOnly = structuredClone(codexA);
+  resetCreditsOnly.config.display = { ...display, fiveHour: false, weekly: false, balance: false };
+  const htmlResetCreditsOnly = render(Card, { props: { snapshot: resetCreditsOnly } }).body;
+  assert.match(htmlResetCreditsOnly, /剩余 2 次/);
+  assert.doesNotMatch(htmlResetCreditsOnly, /无可展示内容/);
+
+  // Dual windows render codex-credits inline exactly once on the first visible window
+  const dual = structuredClone(codexA);
+  dual.status.usage.windows.unshift({ label: '5 小时', pct: 13, resetAt: null });
+  assert.equal((render(Card, { props: { snapshot: dual } }).body.match(/class="codex-credits/g) || []).length, 1);
+  dual.config.display.fiveHour = false;
+  assert.equal((render(Card, { props: { snapshot: dual } }).body.match(/class="codex-credits/g) || []).length, 1);
+
+  const legacyCodex = structuredClone(codexA);
+  delete legacyCodex.status.usage.codexCredits;
+  assert.match(render(Card, { props: { snapshot: legacyCodex } }).body, /暂不可用/);
+
   // ---- Antigravity dual cards + 5h unstarted state ----
-  const agyGemini = snapshots.find((s) => s.config.id === 'antigravity-gemini') ?? {
-    config: {
-      id: 'antigravity-gemini',
-      title: 'Gemini',
-      accent: '#669DF6',
-      category: 'subscription',
-      fetcher: 'unsupported',
-      credentialFile: null,
-      enabled: true,
-      display,
-    },
-    status: {
-      kind: 'ok',
-      fetchedAt: '2030-01-01T00:00:00Z',
-      usage: {
-        plan: 'AGY · Neon/Carbon',
-        windows: [
-          { label: '5 小时', pct: 20, resetAt: '2030-01-01T00:30:00Z' },
-          { label: '周', pct: 8, resetAt: '2030-01-06T12:00:00Z' },
-        ],
-        balance: null,
-      },
-    },
-  };
+  const agyGemini = byId('antigravity-gemini');
+  const agyClaude = byId('antigravity-claude');
 
-  const agyClaude = snapshots.find((s) => s.config.id === 'antigravity-claude') ?? {
-    config: {
-      id: 'antigravity-claude',
-      title: 'AGY Claude',
-      accent: '#E88B6B',
-      category: 'subscription',
-      fetcher: 'unsupported',
-      credentialFile: null,
-      enabled: true,
-      display,
-    },
-    status: {
-      kind: 'ok',
-      fetchedAt: '2030-01-01T00:00:00Z',
-      usage: {
-        plan: 'Opus 5.5 独立池',
-        windows: [
-          { label: '5 小时', pct: 0, resetAt: null },
-          { label: '周', pct: 1, resetAt: '2030-01-04T08:00:00Z' },
-        ],
-        balance: null,
-      },
-    },
-  };
-
-  // Ensure unstarted 5h window detection & rendering (dashed track + 未启动 + 首次请求后启动)
   assert.equal(isUnstartedFiveHourWindow({ label: '5 小时', pct: 0, resetAt: null }), true);
   assert.equal(isUnstartedFiveHourWindow({ label: '5 小时', pct: 0, resetAt: '2030-01-01T03:00:00Z' }), false);
   assert.equal(isUnstartedFiveHourWindow({ label: '周', pct: 0, resetAt: null }), false);
@@ -248,13 +256,12 @@ try {
   assert.equal(resetCountdown('2030-01-01T03:15:00Z', baseNow), '重置 3h 15m 后');
   assert.equal(resetCountdown('2030-01-01T00:45:00Z', baseNow), '重置 45m 后');
 
-  // ---- RoutingCard rendering (from fixture.routing: expanded, collapsed, stale, T1-T7 drawer, read-only, unavailable) ----
+  // ---- RoutingCard rendering (from fixture.routing) ----
   assert.ok(fixture.routing, 'fixture must include synthetic routing snapshot');
   const sampleRouting = fixture.routing;
   const backup = sampleRouting.pools.codex.bestBackup;
   assert.ok(backup, 'fixture routing must include codex bestBackup');
 
-  // Expanded RoutingCard (default drawer closed)
   const htmlRoutingExpanded = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: false, nowMs: baseNow },
   }).body;
@@ -277,14 +284,12 @@ try {
   // Drawer collapsed by default
   assert.match(htmlRoutingExpanded, /aria-expanded="false"/);
 
-  // Expanded drawer renders T1-T7 tasks
   const htmlRoutingDrawer = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: false, initialDrawerOpen: true, nowMs: baseNow },
   }).body;
   assert.match(htmlRoutingDrawer, /T1/);
   assert.match(htmlRoutingDrawer, /T7/);
 
-  // Collapsed RoutingCard (36px single-line summary with Gem/Cla/Cdx + headline)
   const htmlRoutingCollapsed = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: true, nowMs: baseNow },
   }).body;
@@ -294,13 +299,11 @@ try {
   assert.match(htmlRoutingCollapsed, /aria-expanded="false"/);
   assert.doesNotMatch(htmlRoutingCollapsed, /[🟢🔵🟡🔴]/);
 
-  // Stale RoutingCard shows amber "缓存 Xm" pill
   const htmlRoutingStale = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: false, nowMs: baseNow + 25 * 60_000 },
   }).body;
   assert.match(htmlRoutingStale, /缓存 25m/);
 
-  // Partially unavailable pool shows "未接入" dashed tile
   const partialRouting = structuredClone(sampleRouting);
   partialRouting.pools.gemini.available = false;
   const htmlRoutingPartial = render(RoutingCard, {
@@ -308,7 +311,6 @@ try {
   }).body;
   assert.match(htmlRoutingPartial, /未接入/);
 
-  // All pools unavailable -> hides completely
   const emptyRouting = structuredClone(sampleRouting);
   emptyRouting.pools.gemini.available = false;
   emptyRouting.pools.claude.available = false;
@@ -318,7 +320,36 @@ try {
   }).body;
   assert.doesNotMatch(htmlRoutingHidden, /routing-card/);
 
-  // ---- SettingsView renders routing toggle + 5h/weekly dual alert settings ----
+  // ---- Mobile Pairing onboarding & SettingsView (desktop + mobile) ----
+  mobileStore.set(true);
+  configStore.set({
+    services: [],
+    alerts: { enabled: true, cooldownSeconds: 1800 },
+    refreshSeconds: 300,
+    display: { showRoutingCard: true },
+  });
+  const firstRun = render(Page).body;
+  assert.match(firstRun, /扫码连接 Mac/);
+  assert.doesNotMatch(firstRun, /请先配置手机中转|密钥 secret/);
+
+  configStore.set({
+    services: [],
+    alerts: { enabled: true, cooldownSeconds: 1800 },
+    refreshSeconds: 300,
+    display: { showRoutingCard: true },
+    relay: { enabled: true, url: 'http://192.168.1.2:8787', secret: 'must-not-render' },
+  });
+  const paired = render(Pairing, { props: { compact: true } }).body;
+  assert.match(paired, /重新扫码连接/);
+  assert.doesNotMatch(paired, /must-not-render/);
+
+  const htmlMobileSettings = render(SettingsView).body;
+  assert.match(htmlMobileSettings, /重新扫码连接/);
+  assert.match(htmlMobileSettings, /显示智能分流建议/);
+  assert.match(htmlMobileSettings, /自动跟随 Mac/);
+
+  // Desktop SettingsView renders routing toggle + 5h/weekly dual alert settings + service list
+  mobileStore.set(false);
   configStore.set({
     refreshSeconds: 300,
     display: { showRoutingCard: true },
@@ -329,17 +360,18 @@ try {
       weekly: { enabled: true, threshold: 80, rule: 'usageExceedsThresholdOnly', paceMultiplier: 1 },
       cooldownSeconds: 1800,
     },
-    services: [agyGemini.config, agyClaude.config, openRouterAccount.config],
+    services: [agyGemini.config, agyClaude.config, openRouterAccount.config, phanthy.config],
   });
-  const htmlSettings = render(SettingsView).body;
-  assert.match(htmlSettings, /显示智能分流建议/);
-  assert.match(htmlSettings, /5 小时/);
-  assert.match(htmlSettings, /周额度/);
-  assert.match(htmlSettings, /60%/);
-  assert.match(htmlSettings, /80%/);
-  assert.match(htmlSettings, /OpenRouter/);
+  const htmlDesktopSettings = render(SettingsView).body;
+  assert.match(htmlDesktopSettings, /显示智能分流建议/);
+  assert.match(htmlDesktopSettings, /5 小时/);
+  assert.match(htmlDesktopSettings, /周额度/);
+  assert.match(htmlDesktopSettings, /60%/);
+  assert.match(htmlDesktopSettings, /80%/);
+  assert.match(htmlDesktopSettings, /OpenRouter/);
+  assert.match(htmlDesktopSettings, /Phanthy Code/);
 
-  console.log('Relay, Antigravity, OpenRouter, RoutingCard, and SettingsView rendering checks passed');
+  console.log('Relay, Phanthy, CodexCredits, Pairing, Antigravity, OpenRouter, RoutingCard, and SettingsView rendering checks passed');
 } finally {
   await server.close();
 }

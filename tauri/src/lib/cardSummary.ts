@@ -1,3 +1,4 @@
+import { creditSummary } from './codexCredits';
 import type { ServiceStatus, ServiceDisplayOptions, Usage } from './types';
 import {
   THEME_COLORS,
@@ -32,7 +33,11 @@ function shortWindowLabel(label: string): string {
   return label;
 }
 
-function usageSegments(usage: Usage, display: ServiceDisplayOptions): SummarySegment[] {
+function usageSegments(
+  usage: Usage,
+  display: ServiceDisplayOptions,
+  isCodex: boolean
+): SummarySegment[] {
   const info = usage.apiInfo;
   if (info?.quotas) {
     const parts: SummarySegment[] = [];
@@ -112,25 +117,35 @@ function usageSegments(usage: Usage, display: ServiceDisplayOptions): SummarySeg
     return true;
   });
 
-  if (visibleWindows.length > 0) {
-    return visibleWindows.map((w) => {
-      const label = shortWindowLabel(w.label);
-      if (isUnstartedFiveHourWindow(w)) {
-        return {
-          label,
-          value: '未启',
-          color: THEME_COLORS.subGray,
-          tabular: false,
-        };
-      }
-      const pct = Math.min(100, Math.max(0, w.pct));
+  const parts: SummarySegment[] = visibleWindows.map((w) => {
+    const label = shortWindowLabel(w.label);
+    if (isUnstartedFiveHourWindow(w)) {
       return {
         label,
-        value: `${formatNumber(pct)}%`,
-        color: barColor(pct),
-        tabular: true,
+        value: '未启',
+        color: THEME_COLORS.subGray,
+        tabular: false,
       };
+    }
+    const pct = Math.min(100, Math.max(0, w.pct));
+    return {
+      label,
+      value: `${formatNumber(pct)}%`,
+      color: barColor(pct),
+      tabular: true,
+    };
+  });
+
+  if (isCodex && display.balance) {
+    parts.push({
+      value: creditSummary(usage.codexCredits),
+      color: THEME_COLORS.subGray,
+      tabular: true,
     });
+  }
+
+  if (parts.length > 0) {
+    return parts;
   }
 
   if (usage.resetCredits) {
@@ -149,7 +164,8 @@ function usageSegments(usage: Usage, display: ServiceDisplayOptions): SummarySeg
 
 export function cardSummarySegments(
   status: ServiceStatus,
-  display: ServiceDisplayOptions
+  display: ServiceDisplayOptions,
+  isCodex = false
 ): SummarySegment[] {
   if (status.kind === 'loading') {
     return [{ value: '加载中…', color: THEME_COLORS.subGray }];
@@ -157,7 +173,7 @@ export function cardSummarySegments(
   if (status.kind === 'error') {
     return [{ value: '加载失败', color: THEME_COLORS.red }];
   }
-  const body = usageSegments(status.usage, display);
+  const body = usageSegments(status.usage, display, isCodex);
   if (status.kind === 'stale') {
     return [{ value: '缓存', color: THEME_COLORS.amber, isPrefix: true }, ...body];
   }
@@ -173,8 +189,12 @@ function formatSegmentText(seg: SummarySegment): string {
   return `${seg.label} ${seg.value}`;
 }
 
-export function cardSummary(status: ServiceStatus, display: ServiceDisplayOptions): string {
-  const segments = cardSummarySegments(status, display);
+export function cardSummary(
+  status: ServiceStatus,
+  display: ServiceDisplayOptions,
+  isCodex = false
+): string {
+  const segments = cardSummarySegments(status, display, isCodex);
   const prefixes = segments.filter((s) => s.isPrefix).map((s) => s.value);
   const items = segments.filter((s) => !s.isPrefix).map(formatSegmentText);
   const body = items.join(' | ');

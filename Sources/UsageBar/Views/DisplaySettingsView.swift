@@ -17,31 +17,6 @@ struct DisplaySettingsView: View {
         )
     }
 
-    // 手机中转面板内容：显示地址 + 二维码，供手机扫码配置（仅展开时构建）。
-    private var relayPanelContent: some View {
-        let s = RelayConfigStore.loadOrCreate()
-        let ipOpt = TailscaleAddress.current()
-        let isDetected = ipOpt != nil
-        let ip = ipOpt ?? "（未检测到 Tailscale）"
-        let url = isDetected ? "http://\(ip):\(s.port)" : ip
-        let payload = "{\"url\":\"http://\(ip):\(s.port)\",\"secret\":\"\(s.secret)\"}"
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(url)
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.8))
-                .textSelection(.enabled)
-            if isDetected, let img = qrImage(payload) {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.none)
-                    .frame(width: 140, height: 140)
-            }
-            Text("手机端扫码配置（需同一 Tailscale 网络）")
-                .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.55))
-        }
-    }
-
     private var keychainSummaryBadge: String? {
         if store.isAuthorizingKeychain { return "授权中" }
         if store.keychainNotice != nil { return "有提示" }
@@ -130,11 +105,11 @@ struct DisplaySettingsView: View {
 
             if showsRelayPanel {
                 CollapsibleSettingsGroup(
-                    title: "手机中转",
-                    badge: nil,
+                    title: "连接手机",
+                    badge: "中转配对",
                     expanded: $relayExpanded
                 ) {
-                    relayPanelContent
+                    RelayPairingView()
                 }
             }
 
@@ -413,7 +388,7 @@ private struct ServiceDisplaySettingsRow: View {
                         get: { store.displayContentIsEnabled(item, for: config.id) },
                         set: { store.setDisplayContent(item, for: config.id, enabled: $0) }
                     )) {
-                        Text(item.title)
+                        Text(item == .balance && config.fetcher == .codexWham ? "剩余额度" : item.title)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(.white.opacity(enabledBinding.wrappedValue ? 0.86 : 0.42))
                     }

@@ -14,6 +14,7 @@
   import { hm } from '$lib/theme';
   import RoutingCard from '$lib/components/RoutingCard.svelte';
   import ServiceCard from '$lib/components/ServiceCard.svelte';
+  import PairingView from '$lib/components/PairingView.svelte';
   import SettingsView from '$lib/components/SettingsView.svelte';
 
   let showingSettings = $state(false);
@@ -40,6 +41,9 @@
     }
   });
 
+  const showingPairing = $derived(
+    !showingSettings && $mobile && $config != null && !$config.relay?.enabled
+  );
   const showRoutingCard = $derived($config?.display?.showRoutingCard ?? true);
   const routingCollapsed = $derived(
     routingCollapsedOverride ?? $config?.routingCardCollapsed ?? false
@@ -86,6 +90,8 @@
   <div class="body-scroll">
     {#if showingSettings}
       <SettingsView />
+    {:else if showingPairing}
+      <PairingView />
     {:else}
       <div class="card-list">
         {#if showRoutingCard && $routing}
@@ -108,7 +114,7 @@
   </div>
 
   <!-- Fixed Footer: last updated + refresh + quit -->
-  {#if !showingSettings}
+  {#if !showingSettings && !showingPairing}
     <div class="footer">
       {#if $lastUpdated}
         <span class="updated-at">更新于 {hm($lastUpdated)}</span>
@@ -220,6 +226,8 @@
 .body-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;

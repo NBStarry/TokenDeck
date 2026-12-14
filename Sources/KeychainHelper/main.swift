@@ -34,7 +34,9 @@ func run() {
           let operation = request["operation"] as? String,
           ["read", "write", "delete"].contains(operation) else { reply(errSecParam); return }
     let owned = ["app.tokenusagedashboard.codex", "app.tokenusagedashboard.api"].contains(service)
-    guard owned || (service == "Claude Code-credentials" && operation == "read"),
+    let phanthy = service == "phanthy code-credentials"
+        || service.range(of: "^phanthy code-credentials-[0-9a-f]{8}$", options: .regularExpression) != nil
+    guard owned || ((service == "Claude Code-credentials" || phanthy) && operation == "read"),
           !owned || (request["account"] as? String)?.isEmpty == false else { reply(errSecParam); return }
     SecKeychainSetUserInteractionAllowed(request["interactive"] as? Bool == true)
     var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,

@@ -253,9 +253,11 @@ final class QuotaRouterTests: XCTestCase {
         let decoded = try JSONDecoder().decode(QuotaRoutingSnapshot.self, from: rawData)
         XCTAssertEqual(decoded, snap)
 
-        // RelaySnapshot 顶层携带 routing
-        let relayData = try encodeRelayPayloadJSON(states: states, lastUpdated: now, routing: snap)
+        // RelaySnapshot 顶层同时兼容十月 config 与新 routing
+        let relayData = try encodeRelayPayloadJSON(states: states, lastUpdated: now, config: AppConfig.default, routing: snap)
         let relayObj = try XCTUnwrap(JSONSerialization.jsonObject(with: relayData) as? [String: Any])
+        let configObj = try XCTUnwrap(relayObj["config"] as? [String: Any])
+        XCTAssertEqual(configObj["refreshSeconds"] as? Int, 300)
         let routingObj = try XCTUnwrap(relayObj["routing"] as? [String: Any])
         XCTAssertEqual(routingObj["schemaVersion"] as? Int, 1)
         XCTAssertEqual(routingObj["producer"] as? String, "tokendeck-macos")

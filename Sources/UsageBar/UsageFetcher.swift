@@ -148,7 +148,8 @@ struct CodexFetcher: UsageFetcher {
         }
         guard !windows.isEmpty else { return .failure("未解析到支持的用量窗口(接口结构可能已变)") }
         return .success(Usage(plan: capitalizedPlan(data["plan_type"]), windows: windows,
-                              resetCredits: parseResetCredits(data, detail: resetDetail)))
+                              resetCredits: parseResetCredits(data, detail: resetDetail),
+                              codexCredits: CodexCredits.parse(data["credits"])))
     }
 
     func parseResetCredits(_ data: [String: Any], detail: [String: Any]?) -> ResetCredits? {
@@ -351,6 +352,8 @@ func makeFetcher(for config: ServiceConfig) -> UsageFetcher? {
         return AntigravityQuotaFetcher(serviceID: config.id)
     case .newAPI:
         return NewAPIFetcher(config: config)
+    case .phanthyCode:
+        return PhanthyFetcher(serviceID: config.id)
     case .deepseek, .yicloud, .openRouter:
         return ProviderAPIFetcher(serviceID: config.id, kind: config.fetcher)
     case .unsupported:

@@ -13,6 +13,10 @@
         "kind": "ok",
         "fetchedAt": "2030-01-01T00:00:00Z",
         "usage": {
+          "codexCredits": {
+            "balance": 12345.6789,
+            "unlimited": false
+          },
           "plan": "Plus",
           "windows": [
             {
@@ -111,6 +115,41 @@
             "models": [
               "Kimi-K3",
               "示例模型"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "phanthy-code",
+        "title": "Phanthy Code",
+        "category": "apiUsage",
+        "fetcher": "phanthyCode"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "windows": [],
+          "apiInfo": {
+            "quotas": [
+              {
+                "id": "cloud_desktop",
+                "name": "云桌面／服务器",
+                "used": 125.5,
+                "remaining": 874.5,
+                "total": 1000,
+                "resetsAt": "2030-01-02T16:00:00.000Z"
+              },
+              {
+                "id": "non_cloud",
+                "name": "非云端",
+                "used": 20,
+                "remaining": 0,
+                "total": 20,
+                "resetsAt": "2030-01-02T16:00:00Z"
+              }
             ]
           }
         }

@@ -40,7 +40,7 @@ enum UsageCache {
 
     static func write(_ usage: Usage, service: String, directory: URL) {
         // 中性缺省提示（无真实配额）不覆盖已有缓存。
-        if usage.neutralNotice != nil && usage.windows.isEmpty && usage.balance == nil && usage.apiInfo == nil {
+        if usage.neutralNotice != nil && usage.windows.isEmpty && usage.balance == nil && usage.apiInfo == nil && usage.codexCredits == nil {
             return
         }
         guard let target = path(service, directory: directory) else { return }
@@ -51,6 +51,16 @@ enum UsageCache {
             ["label": w.label,
              "pct": min(100, max(0, finite(w.pct))),
              "resetAt": w.resetAt.map { formatISO($0) } ?? NSNull()]
+        }
+        if let credits = usage.codexCredits {
+            let safeCredits = CodexCredits(
+                balance: credits.balance.flatMap { $0.isFinite ? $0 : nil },
+                unlimited: credits.unlimited
+            )
+            if let encoded = try? JSONEncoder().encode(safeCredits),
+               let value = try? JSONSerialization.jsonObject(with: encoded) {
+                obj["codexCredits"] = value
+            }
         }
         if let credits = usage.resetCredits, let encoded = try? JSONEncoder().encode(credits),
            let value = try? JSONSerialization.jsonObject(with: encoded) {
@@ -118,7 +128,9 @@ enum UsageCache {
         guard !windows.isEmpty else { return nil }
         let credits = obj["resetCredits"].flatMap { try? JSONSerialization.data(withJSONObject: $0) }
             .flatMap { try? JSONDecoder().decode(ResetCredits.self, from: $0) }
-        return Cached(usage: Usage(plan: plan, windows: windows, resetCredits: credits, observedAt: ts), ts: ts)
+        return Cached(usage: Usage(plan: plan, windows: windows, resetCredits: credits,
+                                   codexCredits: CodexCredits.parse(obj["codexCredits"]),
+                                   observedAt: ts), ts: ts)
     }
 
     private static func num(_ value: Any?) -> Double? {

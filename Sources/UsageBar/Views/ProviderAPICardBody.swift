@@ -7,7 +7,40 @@ struct ProviderAPICardBody: View {
     @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 11) {
+            if let quotas = info.quotas {
+                ForEach(quotas) { quota in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(quota.id == "cloud_desktop" ? "每日 云" : quota.id == "non_cloud" ? "每日 本地" : quota.name)
+                                .foregroundColor(.white).fixedSize().help(quota.name)
+                                .accessibilityLabel(quota.name + "每日额度")
+                            Text(display.balance ? "余\(quota.remaining.formatted()) / \(quota.total.formatted())" : "")
+                                .font(.system(size: 10)).foregroundColor(Theme.subGray)
+                                .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity)
+                                .help(display.balance ? "剩余 \(quota.remaining.formatted()) / 总额 \(quota.total.formatted())" : "")
+                            if display.used {
+                                Text(Self.usedPercent(for: quota).map { "已用 " + ServiceCardView.percentLabel($0) } ?? "比例不可用")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(Self.usedPercent(for: quota).map(Theme.barColor) ?? Theme.subGray)
+                                    .fixedSize()
+                            }
+                        }
+                        if display.used, let percent = Self.usedPercent(for: quota) {
+                            ProgressBarView(pct: percent)
+                                .accessibilityLabel("\(quota.name)已用额度")
+                                .accessibilityValue(String(format: "%.1f%%", percent))
+                        }
+                        // 仅当两个池的重置时刻是同一解析瞬间时才移到池外共用一行。
+                        if display.resetCountdown, sharedReset == nil {
+                            Text(Self.resetLabel(quota.resetsAt)).font(.system(size: 10)).foregroundColor(Theme.subGray)
+                        }
+                    }
+                }
+                if let sharedReset {
+                    Text(sharedReset).font(.system(size: 10)).foregroundColor(Theme.subGray)
+                }
+            }
             if let router = info.openRouter {
                 Text(router.scope == .account ? "账户额度 · USD" : "当前 Key · USD")
                     .foregroundColor(Theme.labelGray)
@@ -51,30 +84,6 @@ struct ProviderAPICardBody: View {
                     Text("余额展示已关闭").foregroundColor(Theme.subGray)
                 }
             }
-            if let quotas = info.quotas, !quotas.isEmpty {
-                if display.balance || display.used {
-                    ForEach(quotas) { quota in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(quota.name).foregroundColor(Theme.labelGray)
-                                Spacer()
-                                if display.balance {
-                                    Text("余 \(quota.remaining.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))")
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(accent)
-                                }
-                            }
-                            if display.used {
-                                Text("已用 \(quota.used.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))) / 共 \(quota.total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(Theme.subGray)
-                            }
-                        }
-                    }
-                } else {
-                    Text("额度已隐藏").foregroundColor(Theme.subGray)
-                }
-            }
             if let models = info.models {
                 Text("密钥查询正常").foregroundColor(accent)
                 Text("暂不提供额度查询").foregroundColor(Theme.subGray)
@@ -107,5 +116,39 @@ struct ProviderAPICardBody: View {
         }
         .font(.system(size: 11))
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var sharedReset: String? {
+        Self.sharedResetLabel(for: info.quotas ?? [], enabled: display.resetCountdown)
+    }
+
+    /// 已用比例需要已用量、总量和原始比值都有限且总量为正；
+    /// 否则 NaN、无穷或溢出会被钳成 0%／100% 的假进度。
+    static func usedPercent(for quota: EnvironmentQuota) -> Double? {
+        guard quota.used.isFinite, quota.total.isFinite, quota.total > 0 else { return nil }
+        let raw = quota.used / quota.total * 100
+        guard raw.isFinite else { return nil }
+        return quota.percent
+    }
+
+    private static func parseReset(_ raw: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
+    }
+
+    static func resetLabel(_ raw: String) -> String {
+        parseReset(raw).map { TimeFmt.resetLabel($0) } ?? raw
+    }
+
+    /// 只有恰好两个池、且解析后的重置时刻相等时才共用一行；其余情况各池保留自己的行。
+    static func sharedResetLabel(for quotas: [EnvironmentQuota], enabled: Bool) -> String? {
+        guard enabled, quotas.count == 2,
+              let first = parseReset(quotas[0].resetsAt),
+              let second = parseReset(quotas[1].resetsAt),
+              first == second else { return nil }
+        return resetLabel(quotas[0].resetsAt)
     }
 }

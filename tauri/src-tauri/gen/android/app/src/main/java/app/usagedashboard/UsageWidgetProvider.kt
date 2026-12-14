@@ -251,6 +251,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
             )
             views.setTextColor(R.id.w_dot, parseColorOrGray(stringOr(svc, "accent", "#8E8E93")))
             views.setTextViewText(R.id.w_updated, updatedText(context))
+            views.setTextColor(R.id.w_updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind", "")) {
                 "loading" -> showStatus(views, "加载中…", "#8E8E93")
@@ -264,6 +265,11 @@ class UsageWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(R.id.w_balance, View.VISIBLE)
                         views.setTextViewText(R.id.w_bal_value, summary.first)
                         views.setTextViewText(R.id.w_bal_sub, summary.second)
+                        val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
+                        if (quota) {
+                            setSp(views, R.id.w_bal_value, 12f)
+                            setSp(views, R.id.w_bal_sub, 12f)
+                        }
                     } else if (balance != null) {
                         renderBalance(views, balance)
                     } else {
@@ -273,12 +279,26 @@ class UsageWidgetProvider : AppWidgetProvider() {
                     if (note.isNotEmpty()) {
                         views.setViewVisibility(R.id.w_status, View.VISIBLE)
                         views.setTextViewText(R.id.w_status, note)
-                        views.setTextColor(R.id.w_status, Color.parseColor("#8E8E93"))
+                        views.setTextColor(R.id.w_status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
                     }
                 }
                 else -> showStatus(views, "无数据", "#8E8E93")
             }
+            applyServiceHealth(views, svc, R.id.w_dot, R.id.w_updated, R.id.w_status)
             mgr.updateAppWidget(id, views)
+        }
+
+        fun applyServiceHealth(views: RemoteViews, svc: JSONObject, dot: Int, updated: Int, status: Int) {
+            val color = when {
+                svc.optString("kind") == "error" -> Color.parseColor("#F85149")
+                svc.optString("kind") == "ok" && svc.optBoolean("stale") -> Color.parseColor("#D29922")
+                else -> return
+            }
+            // The header stays visible even when a small widget clips the cached-data note.
+            views.setTextViewText(updated, "⚠ 刷新失败")
+            views.setTextColor(updated, color)
+            views.setTextColor(dot, color)
+            views.setTextColor(status, color)
         }
 
         fun apiSummary(info: JSONObject?): Pair<String, String>? {
@@ -299,6 +319,20 @@ class UsageWidgetProvider : AppWidgetProvider() {
                     else -> "OpenRouter · 无上限"
                 }
                 return Pair(title, sub)
+            }
+            val quotas = info.optJSONArray("quotas")
+            if (quotas != null && quotas.length() == 2) {
+                val format = java.text.NumberFormat.getNumberInstance()
+                val rows = (0 until quotas.length()).mapNotNull { index ->
+                    val quota = quotas.optJSONObject(index) ?: return@mapNotNull null
+                    val name = if (stringOr(quota, "id", "") == "cloud_desktop") "云端" else "非云端"
+                    val rem = safeDouble(quota, "remaining", 0.0)
+                    val tot = safeDouble(quota, "total", 0.0)
+                    "$name ${format.format(rem)} / ${format.format(tot)}"
+                }
+                if (rows.size == 2) {
+                    return Pair(rows[0], rows[1])
+                }
             }
             val balances = info.optJSONArray("balances")
             if (balances != null && balances.length() > 0) {
@@ -321,7 +355,22 @@ class UsageWidgetProvider : AppWidgetProvider() {
 
         fun serviceNote(svc: JSONObject): String {
             val parts = mutableListOf<String>()
-            if (svc.optBoolean("stale", false)) parts.add("上次数据")
+            if (svc.optBoolean("stale", false)) return "刷新失败 · 显示上次数据"
+            if (svc.has("codexCredits")) {
+                val info = svc.optJSONObject("codexCredits")
+                val raw = info?.opt("balance")
+                val value = (raw as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+                val text = when {
+                    info?.optBoolean("unlimited", false) == true -> "不限额"
+                    value != null -> {
+                        val format = java.text.NumberFormat.getNumberInstance()
+                        format.maximumFractionDigits = 340
+                        format.format(value) + " credits"
+                    }
+                    else -> "暂不可用"
+                }
+                parts.add("剩余额度 · $text")
+            }
             val reset = svc.optJSONObject("resetCredits")
             if (reset != null) {
                 parts.add("重置 ${reset.optInt("availableCount", 0)} 次")
@@ -591,10 +640,13 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 "ok", "stale" -> {
                     val usage = status.optJSONObject("usage")
                         ?: throw IllegalStateException("中转数据格式异常")
-                    for (field in listOf("apiInfo", "resetCredits", "balance", "windows")) base.remove(field)
+                    for (field in listOf("apiInfo", "resetCredits", "codexCredits", "balance", "windows")) base.remove(field)
                     base.put("kind", "ok").put("stale", status.optString("kind", "") == "stale")
                     usage.optJSONObject("apiInfo")?.let { base.put("apiInfo", it) }
                     usage.optJSONObject("resetCredits")?.let { base.put("resetCredits", it) }
+                    if (cfg.optString("fetcher") == "codexWham" && (cfg.optJSONObject("display")?.optBoolean("balance", true) ?: true)) {
+                        base.put("codexCredits", usage.optJSONObject("codexCredits") ?: JSONObject.NULL)
+                    }
                     optionalString(usage, "plan")?.let { base.put("plan", it) }
                     val balance = usage.optJSONObject("balance")
                     if (balance != null) {
@@ -668,6 +720,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 "claude" -> "Claude"
                 "codex" -> "Codex"
                 "phanrouter" -> "PhanRouter"
+                "phanthy-code" -> "Phanthy Code"
                 "deepseek" -> "DeepSeek"
                 "openrouter" -> "OpenRouter"
                 "antigravity-gemini" -> "Gemini"
@@ -1035,6 +1088,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(ids.title, title)
             views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (_: Exception) { Color.GRAY })
             views.setTextViewText(ids.updated, UsageWidgetProvider.updatedText(context))
+            views.setTextColor(ids.updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind", "")) {
                 "loading" -> showBlockStatus(views, ids, title, accent, "加载中…")
@@ -1054,6 +1108,11 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(ids.balance, View.VISIBLE)
                         views.setTextViewText(ids.balanceValue, summary.first)
                         views.setTextViewText(ids.balanceSub, summary.second)
+                        val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
+                        if (quota) {
+                            UsageWidgetProvider.setSp(views, ids.balanceValue, 11.5f)
+                            UsageWidgetProvider.setSp(views, ids.balanceSub, 11.5f)
+                        }
                     } else if (balance != null) {
                         renderBlockBalance(views, ids, balance)
                     } else {
@@ -1063,11 +1122,12 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                     if (note.isNotEmpty()) {
                         views.setViewVisibility(ids.status, View.VISIBLE)
                         views.setTextViewText(ids.status, note)
-                        views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
+                        views.setTextColor(ids.status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
                     }
                 }
                 else -> showBlockStatus(views, ids, title, accent, "无数据")
             }
+            UsageWidgetProvider.applyServiceHealth(views, svc, ids.dot, ids.updated, ids.status)
         }
 
         private fun showBlockStatus(

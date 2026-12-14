@@ -281,7 +281,7 @@ mod tests {
         let svc = sub_service();
         let usage = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {
@@ -304,7 +304,7 @@ mod tests {
         let svc = sub_service();
         let usage = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {
@@ -330,7 +330,7 @@ mod tests {
         a.five_hour.pace_multiplier = 1.0;
         let over = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(evaluate(&svc, &over, &a, now).fires.len(), 1);
         let under = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {
@@ -363,6 +363,7 @@ mod tests {
         let usage = Usage {
             api_info: None,
             reset_credits: None,
+            codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![
@@ -401,6 +402,7 @@ mod tests {
         let usage = Usage {
             api_info: None,
             reset_credits: None,
+            codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![
@@ -428,6 +430,7 @@ mod tests {
         let normal = Usage {
             api_info: None,
             reset_credits: None,
+            codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {
@@ -448,7 +451,7 @@ mod tests {
         .unwrap();
         let usage = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             balance: None,
             windows: vec![UsageWindow {

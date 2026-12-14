@@ -25,6 +25,7 @@ pub enum FetcherKind {
     NewApi,
     Deepseek,
     Yicloud,
+    PhanthyCode,
     #[serde(other)]
     Unsupported,
 }
@@ -165,7 +166,7 @@ struct RawUsageAlertConfig {
     pace_multiplier: Option<f64>,
     #[serde(default = "default_cooldown_seconds")]
     cooldown_seconds: i64,
-    #[serde(default)]
+    #[serde(default, alias = "serviceIDs")]
     service_ids: Option<Vec<String>>,
     #[serde(default)]
     windows: Option<Vec<String>>,
@@ -613,6 +614,32 @@ pub struct ResetCredits {
     pub credits: Option<Vec<ResetCredit>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexCredits {
+    #[serde(default)]
+    pub balance: Option<f64>,
+    #[serde(default)]
+    pub unlimited: bool,
+}
+
+impl CodexCredits {
+    pub fn parse(value: &serde_json::Value) -> Option<Self> {
+        let raw = value.as_object()?;
+        let balance = raw
+            .get("balance")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+            .filter(|n| n.is_finite() && *n >= 0.0);
+        Some(Self {
+            balance,
+            unlimited: raw
+                .get("unlimited")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        })
+    }
+}
+
 // 一个服务的归一化用量。windows 用于用量窗口型(Claude/Codex/Antigravity),balance 用于余额型(PhanRouter)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -627,6 +654,8 @@ pub struct Usage {
     pub api_info: Option<ApiInfo>,
     #[serde(default)]
     pub reset_credits: Option<ResetCredits>,
+    #[serde(default)]
+    pub codex_credits: Option<CodexCredits>,
 }
 
 // ---- SSOT 路由快照(严格匹配统一契约 v1) ----

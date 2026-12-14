@@ -16,6 +16,23 @@ extension Color {
 }
 
 enum Theme {
+    static func brandColor(_ fetcher: FetcherKind, fallback: String, isPhanRouter: Bool = false, serviceID: String? = nil) -> Color {
+        switch fetcher {
+        case .codexWham: return .white
+        case .claudeOAuth: return Color(hex: "#D97757")
+        case .antigravityLocal:
+            let normalizedID = serviceID?.lowercased()
+            if normalizedID == "antigravity-claude" { return agyClaude }
+            if normalizedID == "antigravity-gemini" { return gemini }
+            return Color(hex: fallback)
+        case .phanthyCode: return Color(hex: "#27BFAE")
+        case .deepseek: return deepseek
+        case .openRouter: return openRouter
+        case .yicloud: return Color(hex: "#8B5CF6")
+        case .newAPI: return isPhanRouter ? phanRouter : Color(hex: fallback)
+        case .unsupported: return Color(hex: fallback)
+        }
+    }
     // 进度条阈值色:<75 绿 / 75–90 琥珀 / ≥90 红。
     static func barColor(_ pct: Double) -> Color {
         if pct >= 90 { return red }
@@ -42,26 +59,26 @@ enum Theme {
         }
     }
 
-    // 暗色卡片表面 (#1C1C1E) 下的 WCAG AA 达标品牌色映射，兼容旧 config.json 遗留暗色 hex。
-    static func accessibleAccent(hex: String, serviceID: String? = nil, fetcher: FetcherKind? = nil) -> Color {
+    // 暗色卡片表面 (#1C1C1E) 下的 WCAG AA 达标品牌色映射，兼容旧 config.json 遗留暗色 hex，保留测试/用户自定义色。
+    static func accessibleAccent(hex: String, serviceID: String? = nil) -> Color {
         let normalizedHex = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let normalizedID = serviceID?.lowercased()
         if normalizedID == "antigravity-gemini" { return gemini }
         if normalizedID == "antigravity-claude" { return agyClaude }
-        if fetcher == .openRouter || normalizedID == "openrouter" || normalizedHex == "#A78BFA" || normalizedHex == "#6467F2" || normalizedHex == "#7F56D9" {
+        if normalizedID == "openrouter" || normalizedHex == "#A78BFA" || normalizedHex == "#7624F4" || normalizedHex == "#6467F2" || normalizedHex == "#7F56D9" {
             return openRouter
         }
         if normalizedID == "phanrouter" || normalizedHex == "#7C5CFC" {
             return phanRouter
         }
-        if fetcher == .deepseek || normalizedID == "deepseek" || normalizedHex == "#4D6BFE" {
+        if normalizedID == "deepseek" || normalizedHex == "#4D6BFE" || normalizedHex == "#4176E6" {
             return deepseek
         }
         return Color(hex: hex)
     }
 
     static func accessibleAccent(for config: ServiceConfig) -> Color {
-        accessibleAccent(hex: config.accent, serviceID: config.id, fetcher: config.fetcher)
+        accessibleAccent(hex: config.accent, serviceID: config.id)
     }
 
     static let cardBg = Color(.sRGB, red: 28/255, green: 28/255, blue: 30/255, opacity: 0.9)
@@ -84,6 +101,20 @@ enum Theme {
 
 // 时间格式辅助。
 enum TimeFmt {
+    static func resetLabel(_ date: Date, now: Date = Date()) -> String {
+        let minutes = max(0, Int(date.timeIntervalSince(now) / 60))
+        let countdown: String
+        if minutes >= 24 * 60 {
+            let days = minutes / (24 * 60)
+            let hours = (minutes % (24 * 60)) / 60
+            countdown = "\(days)天\(hours)小时后"
+        } else if minutes >= 60 {
+            countdown = "\(minutes / 60)小时\(minutes % 60)分后"
+        } else {
+            countdown = "\(minutes)分后"
+        }
+        return "重置 " + date.formatted(.dateTime.month().day().hour().minute()) + " · " + countdown
+    }
     static func hm(_ date: Date?) -> String? {
         guard let date else { return nil }
         let f = DateFormatter()
