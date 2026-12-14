@@ -113,16 +113,17 @@ final class ProviderAPITests: XCTestCase {
 
     @MainActor func testCacheRelayAndCardRendering() throws {
         _ = NSApplication.shared
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("tokendeck-api-cache-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
         for (name, parsed) in [
             ("deepseek", try info(ProviderAPIFetcher(serviceID: "deepseek", kind: .deepseek).parse(balance))),
             ("yicloud", APIInfo(balances: nil, isAvailable: nil, models: ["Kimi-K3"])),
             ("openrouter", APIInfo(balances: nil, isAvailable: nil, models: nil,
                 openRouter: OpenRouterInfo(scope: .key, used: 2.5, remaining: 7.5, limit: 10, reset: "monthly")))] {
             let service = "api-test-" + UUID().uuidString
-            let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/usage-dashboard/\(service).json")
-            defer { try? FileManager.default.removeItem(at: path) }
-            UsageCache.write(Usage(apiInfo: parsed), service: service)
-            let cached = try XCTUnwrap(UsageCache.read(service)?.usage.apiInfo)
+            UsageCache.write(Usage(apiInfo: parsed), service: service, directory: cacheDir)
+            let cached = try XCTUnwrap(UsageCache.read(service, directory: cacheDir)?.usage.apiInfo)
             XCTAssertEqual(cached.models, parsed.models)
             XCTAssertEqual(cached.balances?.first?.total, parsed.balances?.first?.total)
             XCTAssertEqual(cached.openRouter?.remaining, parsed.openRouter?.remaining)

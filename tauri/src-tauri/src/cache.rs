@@ -3,22 +3,66 @@ use chrono::{DateTime, Utc};
 use chrono::SecondsFormat;
 use serde_json::Value;
 use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use crate::models::{BalanceInfo, ModelEntry, Usage, UsageWindow};
-use crate::paths::cache_dir;
+use crate::paths::{atomic_write, cache_dir};
+use crate::state::RelayPayload;
 
 pub struct Cached {
     pub usage: Usage,
     pub ts: Option<DateTime<Utc>>,
 }
 
+/// 校验服务缓存键,禁止路径穿越、分隔符、隐藏前缀及控制字符。
+fn safe_cache_path(service: &str) -> Option<PathBuf> {
+    if service.is_empty() || service.len() > 128 {
+        return None;
+    }
+    if service.starts_with('.') || service.contains("..") {
+        return None;
+    }
+    if service
+        .chars()
+        .any(|c| c == '/' || c == '\\' || c == ':' || c == '\0' || c.is_control())
+    {
+        return None;
+    }
+    let filename = format!("{service}.json");
+    let mut comps = Path::new(&filename).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(name)), None) if name == filename.as_str() => {
+            Some(cache_dir().join(filename))
+        }
+        _ => None,
+    }
+}
+
+fn relay_payload_path() -> PathBuf {
+    cache_dir().join("relay-payload.json")
+}
+
+/// 原子持久化最后一次成功拉取的 RelayPayload,支持手机/中转模式离线冷启。
+pub fn write_relay_payload(payload: &RelayPayload) {
+    if let Ok(data) = serde_json::to_vec(payload) {
+        let _ = atomic_write(&relay_payload_path(), &data, true);
+    }
+}
+
+/// 读取上次持久化的 RelayPayload(文件缺失或损坏返回 None)。
+pub fn read_relay_payload() -> Option<RelayPayload> {
+    let data = fs::read(relay_payload_path()).ok()?;
+    serde_json::from_slice::<RelayPayload>(&data).ok()
+}
+
 /// 辅助：从 JSON Value 中提取数值(对齐 Swift 的 num(_:) — 容忍 number/string)。
 fn num(v: &Value) -> Option<f64> {
-    match v {
+    let n = match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.parse::<f64>().ok(),
         _ => None,
-    }
+    }?;
+    n.is_finite().then_some(n)
 }
 
 /// 写 `cache_dir()/<service>.json`，格式与 Swift 兼容：
@@ -26,10 +70,9 @@ fn num(v: &Value) -> Option<f64> {
 /// 余额型 `{"ts","balance":{"balance","used","currency","requestCount","models":[{"name","vendor"}]}}`
 #[cfg(not(mobile))]
 pub fn write(usage: &Usage, service: &str) {
-    let dir = cache_dir();
-    if fs::create_dir_all(&dir).is_err() {
+    let Some(path) = safe_cache_path(service) else {
         return;
-    }
+    };
 
     let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
 
@@ -79,16 +122,15 @@ pub fn write(usage: &Usage, service: &str) {
         });
     }
 
-    let path = dir.join(format!("{}.json", service));
     if let Ok(data) = serde_json::to_vec(&obj) {
-        let _ = fs::write(path, data);
+        let _ = atomic_write(&path, &data, true);
     }
 }
 
 /// 读 `cache_dir()/<service>.json`。
-/// 优先解析 balance；否则解析 windows；windows 为空且无 balance 返回 None。
+/// 优先解析 apiInfo / balance；否则解析 windows；windows 为空且无 balance 返回 None。
 pub fn read(service: &str) -> Option<Cached> {
-    let path = cache_dir().join(format!("{}.json", service));
+    let path = safe_cache_path(service)?;
     let data = fs::read(path).ok()?;
     let obj: Value = serde_json::from_slice(&data).ok()?;
 
@@ -101,8 +143,16 @@ pub fn read(service: &str) -> Option<Cached> {
 
     if let Some(value) = obj.get("apiInfo").filter(|v| v.is_object()) {
         let info = serde_json::from_value(value.clone()).ok()?;
-        return Some(Cached { usage: Usage { plan, windows: vec![], balance: None,
-            api_info: Some(info), reset_credits: None }, ts });
+        return Some(Cached {
+            usage: Usage {
+                plan,
+                windows: vec![],
+                balance: None,
+                api_info: Some(info),
+                reset_credits: None,
+            },
+            ts,
+        });
     }
     // 余额型
     if let Some(b) = obj.get("balance").filter(|v| v.is_object()) {
@@ -170,7 +220,9 @@ pub fn read(service: &str) -> Option<Cached> {
     Some(Cached {
         usage: Usage {
             api_info: None,
-            reset_credits: obj.get("resetCredits").and_then(|v| serde_json::from_value(v.clone()).ok()),
+            reset_credits: obj
+                .get("resetCredits")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             plan,
             windows,
             balance: None,
@@ -245,24 +297,56 @@ mod tests {
         assert!(read("nope").is_none());
         std::env::remove_var("USAGE_DASHBOARD_HOME");
     }
+
+    #[test]
+    #[serial]
+    fn rejects_invalid_cache_keys_on_write_and_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
+        let u = Usage {
+            api_info: None,
+            reset_credits: None,
+            plan: Some("Pro".into()),
+            windows: vec![UsageWindow {
+                label: "周".into(),
+                pct: 10.0,
+                reset_at: None,
+            }],
+            balance: None,
+        };
+        for bad in ["", ".", "..", "../escape", "sub/dir", "a\\b", ".hidden", "x:y"] {
+            assert!(safe_cache_path(bad).is_none(), "should reject {bad:?}");
+            write(&u, bad);
+            assert!(read(bad).is_none());
+        }
+        assert!(!dir.path().join("escape.json").exists());
+        std::env::remove_var("USAGE_DASHBOARD_HOME");
+    }
+
     #[test]
     #[serial]
     fn relay_usage_extensions_roundtrip_without_credentials() {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
-        let payload: crate::state::RelayPayload = serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
+        let payload: crate::state::RelayPayload =
+            serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
         for service in payload.services {
             let usage = match service.status {
-                crate::state::ServiceStatus::Ok { usage, .. } |
-                crate::state::ServiceStatus::Stale { usage, .. } => usage,
+                crate::state::ServiceStatus::Ok { usage, .. }
+                | crate::state::ServiceStatus::Stale { usage, .. } => usage,
                 _ => panic!("missing test usage"),
             };
             write(&usage, &service.config.id);
             let got = read(&service.config.id).unwrap();
-            assert_eq!(serde_json::to_value(&usage.api_info).unwrap(), serde_json::to_value(&got.usage.api_info).unwrap());
-            assert_eq!(serde_json::to_value(&usage.reset_credits).unwrap(), serde_json::to_value(&got.usage.reset_credits).unwrap());
+            assert_eq!(
+                serde_json::to_value(&usage.api_info).unwrap(),
+                serde_json::to_value(&got.usage.api_info).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(&usage.reset_credits).unwrap(),
+                serde_json::to_value(&got.usage.reset_credits).unwrap()
+            );
         }
         std::env::remove_var("USAGE_DASHBOARD_HOME");
     }
-
 }

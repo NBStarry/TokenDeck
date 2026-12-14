@@ -1,23 +1,66 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { snapshots, lastUpdated, isRefreshing, mobile, init } from '$lib/store';
-  import { refreshNow, quit } from '$lib/api';
+  import {
+    snapshots,
+    config,
+    routing,
+    lastUpdated,
+    isRefreshing,
+    mobile,
+    init,
+    triggerRefresh,
+  } from '$lib/store';
+  import { quit, setRoutingCardCollapsed } from '$lib/api';
   import { hm } from '$lib/theme';
+  import RoutingCard from '$lib/components/RoutingCard.svelte';
   import ServiceCard from '$lib/components/ServiceCard.svelte';
   import SettingsView from '$lib/components/SettingsView.svelte';
 
   let showingSettings = $state(false);
+  let routingCollapsedOverride = $state<boolean | null>(null);
+  let lastSyncedRoutingCollapsed: boolean | undefined = undefined;
 
   onMount(() => {
+    try {
+      const saved = localStorage.getItem('routingCardCollapsed');
+      if (saved === 'true' || saved === 'false') {
+        routingCollapsedOverride = saved === 'true';
+      }
+    } catch {
+      /* Ignore storage unavailability. */
+    }
     init();
   });
+
+  $effect(() => {
+    const cfgVal = $config?.routingCardCollapsed;
+    if (cfgVal !== undefined && cfgVal !== lastSyncedRoutingCollapsed) {
+      lastSyncedRoutingCollapsed = cfgVal;
+      routingCollapsedOverride = cfgVal;
+    }
+  });
+
+  const showRoutingCard = $derived($config?.display?.showRoutingCard ?? true);
+  const routingCollapsed = $derived(
+    routingCollapsedOverride ?? $config?.routingCardCollapsed ?? false
+  );
 
   function toggleSettings() {
     showingSettings = !showingSettings;
   }
 
+  function onToggleRoutingCollapse(next: boolean) {
+    routingCollapsedOverride = next;
+    try {
+      localStorage.setItem('routingCardCollapsed', String(next));
+    } catch {
+      /* Ignore storage unavailability. */
+    }
+    setRoutingCardCollapsed(next).catch(() => {});
+  }
+
   async function onRefresh() {
-    await refreshNow();
+    await triggerRefresh();
   }
 
   async function onQuit() {
@@ -25,12 +68,12 @@
   }
 </script>
 
-<div class="root">
-  <!-- Header: gauge icon + title + settings toggle -->
+<div class="root" class:is-mobile={$mobile}>
+  <!-- Fixed Header: gauge icon + title + settings toggle -->
   <div class="header">
     <span class="gauge-icon">◎</span>
     <span class="title">{showingSettings ? '显示设置' : '订阅用量'}</span>
-    <button class="settings-btn" onclick={toggleSettings}>
+    <button type="button" class="settings-btn" onclick={toggleSettings}>
       {#if showingSettings}
         <span class="btn-icon">✓</span>完成
       {:else}
@@ -39,30 +82,42 @@
     </button>
   </div>
 
-  <!-- Body -->
-  {#if showingSettings}
-    <SettingsView />
-  {:else}
-    <!-- Android WebView 上 {#each $snapshots} 在首次填充后不随后续 store 更新重渲染
-         (store 已更新、$lastUpdated 也变,但卡片 DOM 卡在旧状态)。用 {#key $lastUpdated}
-         包裹:每次刷新 lastUpdated 必变 → 整个列表重挂载 → 读当前 $snapshots 重渲染。 -->
-    <div class="card-list">
-      {#if $snapshots.length === 0}
-        <span class="empty-state">未选择任何渠道商</span>
-      {:else}
-        {#each $snapshots as snapshot (snapshot.config.id)}
-          <ServiceCard {snapshot} />
-        {/each}
-      {/if}
-    </div>
+  <!-- Scrollable Middle Body -->
+  <div class="body-scroll">
+    {#if showingSettings}
+      <SettingsView />
+    {:else}
+      <div class="card-list">
+        {#if showRoutingCard && $routing}
+          <RoutingCard
+            routing={$routing}
+            collapsed={routingCollapsed}
+            onToggleCollapse={onToggleRoutingCollapse}
+          />
+        {/if}
 
-    <!-- Footer: last updated + refresh + quit -->
+        {#if $snapshots.length === 0}
+          <span class="empty-state">未选择任何渠道商</span>
+        {:else}
+          {#each $snapshots as snapshot (snapshot.config.id)}
+            <ServiceCard {snapshot} />
+          {/each}
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Fixed Footer: last updated + refresh + quit -->
+  {#if !showingSettings}
     <div class="footer">
       {#if $lastUpdated}
         <span class="updated-at">更新于 {hm($lastUpdated)}</span>
+      {:else}
+        <span class="updated-at"></span>
       {/if}
       <div class="footer-actions">
         <button
+          type="button"
           class="action-btn"
           disabled={$isRefreshing}
           onclick={onRefresh}
@@ -75,7 +130,7 @@
         </button>
         <!-- 移动端无"退出"概念(返回/Home 键管理生命周期),隐藏 quit。 -->
         {#if !$mobile}
-          <button class="quit-btn" onclick={onQuit} title="退出">⏻</button>
+          <button type="button" class="quit-btn" onclick={onQuit} title="退出">⏻</button>
         {/if}
       </div>
     </div>
@@ -90,6 +145,8 @@
 }
 
 :global(html, body) {
+  height: 100%;
+  overflow: hidden;
   background: #141416;
   font-family: -apple-system, 'Segoe UI', Arial, sans-serif;
   font-size: 13px;
@@ -106,16 +163,17 @@
            calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
   width: 100%;
   height: 100vh;
-  overflow-y: auto;
-  overflow-x: hidden;
+  height: 100dvh;
+  overflow: hidden;
   background: #141416;
 }
 
-/* Header */
+/* Header (fixed top bar) */
 .header {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .gauge-icon {
@@ -134,10 +192,11 @@
 }
 
 .settings-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 3px 7px;
+  padding: 4px 9px;
   font-size: 11px;
   font-weight: 600;
   color: rgba(255, 255, 255, 0.88);
@@ -157,11 +216,22 @@
   font-weight: 600;
 }
 
+/* Only the middle body scrolls */
+.body-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+
 /* Card list */
 .card-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding-bottom: 2px;
 }
 
 .empty-state {
@@ -170,17 +240,19 @@
   padding: 8px 0;
 }
 
-/* Footer */
+/* Footer (fixed bottom bar) */
 .footer {
   display: flex;
   align-items: center;
   gap: 10px;
   padding-top: 2px;
+  flex-shrink: 0;
 }
 
 .updated-at {
   font-size: 10px;
-  color: #6E6E73;
+  color: #86868B;
+  font-variant-numeric: tabular-nums;
   flex: 1;
 }
 
@@ -191,15 +263,17 @@
 }
 
 .action-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 0;
+  padding: 2px 4px;
   font-size: 11px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.9);
   background: none;
   border: none;
+  border-radius: 6px;
   cursor: pointer;
   transition: opacity 0.12s;
 }
@@ -214,12 +288,13 @@
 }
 
 .quit-btn {
-  padding: 0;
+  padding: 2px 4px;
   font-size: 11px;
   font-weight: 600;
   color: #8E8E93;
   background: none;
   border: none;
+  border-radius: 6px;
   cursor: pointer;
   transition: opacity 0.12s;
   line-height: 1;
@@ -235,7 +310,7 @@
   width: 10px;
   height: 10px;
   border: 1.5px solid rgba(255, 255, 255, 0.2);
-  border-top-color: rgba(255, 255, 255, 0.8);
+  border-top-color: rgba(255, 255, 255, 0.85);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
   flex-shrink: 0;
@@ -243,5 +318,22 @@
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+/* 移动端触控热区 >= 40px */
+.is-mobile .settings-btn,
+.is-mobile .action-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+@media (pointer: coarse) {
+  .settings-btn,
+  .action-btn {
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
 }
 </style>

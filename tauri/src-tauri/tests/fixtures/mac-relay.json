@@ -1,6 +1,347 @@
-{"ts":"2030-01-01T00:00:00Z","services":[
- {"config":{"id":"codex-synthetic-a","title":"Codex · 示例甲","category":"subscription","fetcher":"codexWham"},"isCurrentAccount":true,"status":{"kind":"ok","fetchedAt":"2030-01-01T00:00:00Z","usage":{"plan":"Plus","windows":[{"label":"周","pct":42,"resetAt":"2030-01-05T00:00:00Z"}],"resetCredits":{"availableCount":2,"applicableCount":2,"credits":[{"expiresAt":"2030-01-04T00:00:00Z","applicable":true},{"expiresAt":null,"applicable":true}]}}}},
- {"config":{"id":"codex-synthetic-b","title":"Codex · 示例乙","category":"subscription","fetcher":"codexWham"},"status":{"kind":"stale","cachedAt":"2030-01-01T00:00:00Z","error":"示例错误","usage":{"windows":[{"label":"周","pct":12,"resetAt":null}],"resetCredits":{"availableCount":0}}}},
- {"config":{"id":"deepseek","title":"DeepSeek","category":"apiUsage","fetcher":"deepseek"},"status":{"kind":"ok","fetchedAt":"2030-01-01T00:00:00Z","usage":{"windows":[],"apiInfo":{"balances":[{"currency":"CNY","total":0,"toppedUp":0,"granted":0},{"currency":"USD","total":12.34,"toppedUp":10,"granted":2.34}],"isAvailable":true}}}},
- {"config":{"id":"yicloud","title":"易云 TokenFactory","category":"apiUsage","fetcher":"yicloud"},"status":{"kind":"ok","fetchedAt":"2030-01-01T00:00:00Z","usage":{"windows":[],"apiInfo":{"models":["Kimi-K3","示例模型"]}}}}
-]}
+{
+  "ts": "2030-01-01T00:00:00Z",
+  "services": [
+    {
+      "config": {
+        "id": "codex-synthetic-a",
+        "title": "Codex · 示例甲",
+        "category": "subscription",
+        "fetcher": "codexWham"
+      },
+      "isCurrentAccount": true,
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "plan": "Plus",
+          "windows": [
+            {
+              "label": "周",
+              "pct": 42,
+              "resetAt": "2030-01-05T00:00:00Z"
+            }
+          ],
+          "resetCredits": {
+            "availableCount": 2,
+            "applicableCount": 2,
+            "credits": [
+              {
+                "expiresAt": "2030-01-04T00:00:00Z",
+                "applicable": true
+              },
+              {
+                "expiresAt": null,
+                "applicable": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "codex-synthetic-b",
+        "title": "Codex · 示例乙",
+        "category": "subscription",
+        "fetcher": "codexWham"
+      },
+      "status": {
+        "kind": "stale",
+        "cachedAt": "2030-01-01T00:00:00Z",
+        "error": "示例错误",
+        "usage": {
+          "windows": [
+            {
+              "label": "周",
+              "pct": 12,
+              "resetAt": null
+            }
+          ],
+          "resetCredits": {
+            "availableCount": 0
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "deepseek",
+        "title": "DeepSeek",
+        "category": "apiUsage",
+        "fetcher": "deepseek"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "windows": [],
+          "apiInfo": {
+            "balances": [
+              {
+                "currency": "CNY",
+                "total": 0,
+                "toppedUp": 0,
+                "granted": 0
+              },
+              {
+                "currency": "USD",
+                "total": 12.34,
+                "toppedUp": 10,
+                "granted": 2.34
+              }
+            ],
+            "isAvailable": true
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "yicloud",
+        "title": "易云 TokenFactory",
+        "category": "apiUsage",
+        "fetcher": "yicloud"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "windows": [],
+          "apiInfo": {
+            "models": [
+              "Kimi-K3",
+              "示例模型"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "openrouter",
+        "title": "OpenRouter",
+        "accent": "#B388FF",
+        "category": "apiUsage",
+        "fetcher": "unsupported"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "windows": [],
+          "apiInfo": {
+            "openRouter": {
+              "scope": "key",
+              "used": 12.5,
+              "remaining": 37.5,
+              "limit": 50.0,
+              "reset": "monthly"
+            }
+          }
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "antigravity-gemini",
+        "title": "Gemini",
+        "accent": "#669DF6",
+        "category": "subscription",
+        "fetcher": "unsupported"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "plan": "AGY · Neon/Carbon",
+          "windows": [
+            {
+              "label": "5 小时",
+              "pct": 20,
+              "resetAt": "2030-01-01T04:00:00Z"
+            },
+            {
+              "label": "周",
+              "pct": 8,
+              "resetAt": "2030-01-06T12:00:00Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "config": {
+        "id": "antigravity-claude",
+        "title": "AGY Claude",
+        "accent": "#E88B6B",
+        "category": "subscription",
+        "fetcher": "unsupported"
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "plan": "Opus 5.5 独立池",
+          "windows": [
+            {
+              "label": "5 小时",
+              "pct": 0,
+              "resetAt": null
+            },
+            {
+              "label": "周",
+              "pct": 1,
+              "resetAt": "2030-01-04T08:00:00Z"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "routing": {
+    "schemaVersion": 1,
+    "producer": "tokendeck-macos",
+    "generatedAt": "2030-01-01T00:00:00Z",
+    "staleAfterSeconds": 900,
+    "sources": {
+      "antigravityObservedAt": "2030-01-01T00:00:00Z",
+      "codexSyncedAt": "2030-01-01T00:00:00Z",
+      "codexActiveDetected": true
+    },
+    "pools": {
+      "gemini": {
+        "available": true,
+        "stale": false,
+        "tier": "NORMAL",
+        "prevTier": "NORMAL",
+        "tierChangedAt": "2029-12-31T18:00:00Z",
+        "rem5h": 80.0,
+        "reset5hAt": "2030-01-01T04:00:00Z",
+        "unstarted5h": false,
+        "remWk": 92.0,
+        "resetWkAt": "2030-01-06T12:00:00Z",
+        "elapsedWkPct": 21.4,
+        "paceRatio": 0.37
+      },
+      "claude": {
+        "available": true,
+        "stale": false,
+        "tier": "SURPLUS",
+        "prevTier": "NORMAL",
+        "tierChangedAt": "2030-01-01T00:00:00Z",
+        "rem5h": 100.0,
+        "reset5hAt": null,
+        "unstarted5h": true,
+        "remWk": 99.0,
+        "resetWkAt": "2030-01-04T08:00:00Z",
+        "elapsedWkPct": 52.4,
+        "paceRatio": 0.02
+      },
+      "codex": {
+        "available": true,
+        "stale": false,
+        "tier": "THROTTLED",
+        "prevTier": "NORMAL",
+        "tierChangedAt": "2030-01-01T00:00:00Z",
+        "rem5h": 48.0,
+        "reset5hAt": "2030-01-01T03:00:00Z",
+        "unstarted5h": false,
+        "remWk": 58.0,
+        "resetWkAt": "2030-01-05T00:00:00Z",
+        "elapsedWkPct": 42.9,
+        "paceRatio": 0.98,
+        "primary": {
+          "shortId": "synA",
+          "serviceId": "codex-synthetic-a",
+          "isExactCurrent": true,
+          "plan": "Plus",
+          "resetCreditsApplicable": 2,
+          "earliestCreditExpiresAt": "2030-01-04T00:00:00Z"
+        },
+        "bestBackup": {
+          "shortId": "synB",
+          "serviceId": "codex-synthetic-b",
+          "remWk": 88.0
+        },
+        "healthyAccountCount": 2
+      }
+    },
+    "routing": {
+      "headline": "Opus 5.5 独立池充裕，优先分流架构/评审",
+      "summary": "Claude 池 SURPLUS 且 5h 未启，Codex 主号偏紧建议降 effort 或切备用 #synB。",
+      "actions": [
+        {
+          "kind": "switch_codex_backup",
+          "label": "切换 Codex 备用号 #synB (周剩 88%)",
+          "targetShortId": "synB",
+          "targetServiceId": "codex-synthetic-b"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "T1",
+          "label": "架构规划与契约",
+          "pool": "claude",
+          "model": "claude-opus-5-5",
+          "effort": "high",
+          "overflow": "gemini",
+          "note": "独立池充裕，优先预热 5h 窗"
+        },
+        {
+          "id": "T2",
+          "label": "后端核心开发",
+          "pool": "codex",
+          "model": "gpt-6.3-astra",
+          "effort": "med",
+          "overflow": "claude",
+          "note": "主号偏紧，降一档 effort"
+        },
+        {
+          "id": "T3",
+          "label": "前端 UI 与联调",
+          "pool": "gemini",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "overflow": "claude",
+          "note": "视觉与多模态快反"
+        },
+        {
+          "id": "T4",
+          "label": "超大仓只读调研",
+          "pool": "gemini",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "overflow": "claude",
+          "note": "长上下文优势"
+        },
+        {
+          "id": "T5",
+          "label": "长程 Debug 跑测",
+          "pool": "codex",
+          "model": "gpt-6.3-astra",
+          "effort": "med",
+          "overflow": "claude",
+          "note": "需要时可切 #synB"
+        },
+        {
+          "id": "T6",
+          "label": "异构交叉 Review",
+          "pool": "claude",
+          "model": "claude-opus-5-5",
+          "effort": "high",
+          "overflow": "gemini",
+          "note": "防同模型盲区"
+        },
+        {
+          "id": "T7",
+          "label": "日常问答与轻改",
+          "pool": "gemini",
+          "model": "gemini-4-neon",
+          "effort": "med",
+          "overflow": "claude",
+          "note": "常规主力"
+        }
+      ]
+    }
+  }
+}

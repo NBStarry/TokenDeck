@@ -12,9 +12,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     // 手机中转服务
     private var relayServer: RelayServer?
-    // 线程安全缓存：snapshotProvider 从后台线程调用，主线程负责写入。
-    private let relayCache = NSLock()
-    private var relayJSON: Data = Data("{\"services\":[]}".utf8)
+    // 按版本号懒序列化的线程安全快照缓存：状态变更只递增版本号，无手机拉取时零编码。
+    private var relaySnapshotCache: RelaySnapshotCache?
 
     init(store: UsageStore, previewHeight: CGFloat? = nil) {
         self.store = store
@@ -46,32 +45,25 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
 
-        // 手机中转服务：启动 RelayServer，snapshotProvider 只读缓存（线程安全）。
+        // 手机中转服务：启动 RelayServer，按版本号懒序列化（无请求时不编码）。
         guard previewHeight == nil else { return }
         let relaySettings = RelayConfigStore.loadOrCreate()
-        // 启动时先算一次初值（主线程，states 已就绪）。
-        relayJSON = relayPayloadJSON(states: store.states, lastUpdated: store.lastUpdated)
-        // 订阅 states 变化，在主线程更新缓存。
+        let cache = RelaySnapshotCache(initial: .init(
+            states: store.states,
+            lastUpdated: store.lastUpdated,
+            routing: store.routingSnapshot
+        ))
+        relaySnapshotCache = cache
         store.$states
-            .combineLatest(store.$lastUpdated)
-            .sink { [weak self] states, lastUpdated in
-                guard let self else { return }
-                let data = relayPayloadJSON(states: states, lastUpdated: lastUpdated)
-                self.relayCache.lock()
-                self.relayJSON = data
-                self.relayCache.unlock()
+            .combineLatest(store.$lastUpdated, store.$routingSnapshot)
+            .sink { states, lastUpdated, routing in
+                cache.update(states: states, lastUpdated: lastUpdated, routing: routing)
             }
             .store(in: &cancellables)
-        relayServer = RelayServer(settings: relaySettings, snapshotProvider: { [weak self] in
-            self?.currentRelayJSON() ?? Data("{\"services\":[]}".utf8)
+        relayServer = RelayServer(settings: relaySettings, snapshotProvider: { [weak cache] in
+            cache?.data()
         })
         relayServer?.start()
-    }
-
-    private func currentRelayJSON() -> Data {
-        relayCache.lock()
-        defer { relayCache.unlock() }
-        return relayJSON
     }
 
     @objc private func handleClick(_ sender: Any?) {
@@ -88,7 +80,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
-            store.synchronizeCurrentAccount()
+            let accountChanged = store.synchronizeCurrentAccount()
             let height = previewHeight ?? max(160, (button.window?.screen?.visibleFrame.height ?? 720) - 32)
             let host = NSHostingController(rootView: PopoverRootView(availableHeight: height, showsRelayPanel: previewHeight == nil).environmentObject(store))
             host.sizingOptions = [.preferredContentSize]
@@ -96,7 +88,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             let anchor = previewAnchor ?? button
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
-            Task { await store.refresh() }
+            Task { await store.refreshOnPopoverOpen(accountChanged: accountChanged) }
         }
     }
 

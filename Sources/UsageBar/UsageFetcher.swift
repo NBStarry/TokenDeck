@@ -53,9 +53,9 @@ struct ClaudeFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
-        guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
         if status == 401 { return .failure("Claude 登录已过期,请重新登录") }
         if status < 200 || status >= 300 { return .failure("接口请求失败 (HTTP \(status))") }
+        guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
 
         var windows: [UsageWindow] = []
         for (key, label) in [("five_hour", "5 小时"), ("seven_day", "周")] {
@@ -105,9 +105,9 @@ struct CodexFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
-        guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
         if status == 401 { return .failure("Codex 登录已过期，请登录该账号后在设置中添加／更新") }
         if status < 200 || status >= 300 { return .failure("接口请求失败 (HTTP \(status))") }
+        guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
 
         // 部分情况下接口以 200 返回错误信封。
         if let err = data["error"] as? [String: Any] {
@@ -242,8 +242,9 @@ struct NewAPIFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
-        guard let selfObj = selfJSON as? [String: Any] else { return .failure("接口返回结构异常") }
         if selfStatus == 401 { return .failure("\(title) 访问令牌已失效,请重新生成") }
+        if selfStatus < 200 || selfStatus >= 300 { return .failure("接口请求失败 (HTTP \(selfStatus))") }
+        guard let selfObj = selfJSON as? [String: Any] else { return .failure("接口返回结构异常") }
         if selfObj["success"] as? Bool == false {
             let msg = (selfObj["message"] as? String) ?? "未知错误"
             if msg.contains("access token") { return .failure("\(title) 访问令牌无效,请重新生成") }
@@ -346,6 +347,8 @@ func makeFetcher(for config: ServiceConfig) -> UsageFetcher? {
         return ClaudeFetcher()
     case .codexWham:
         return CodexFetcher()
+    case .antigravityLocal:
+        return AntigravityQuotaFetcher(serviceID: config.id)
     case .newAPI:
         return NewAPIFetcher(config: config)
     case .deepseek, .yicloud, .openRouter:

@@ -7,6 +7,9 @@ struct PopoverRootView: View {
     @State private var draggedCard: String?
     @State private var dragToken: String?
     @State private var dropTarget: String?
+    @State private var confirmingQuit = false
+    @State private var hoveringQuit = false
+    @State private var quitResetTask: Task<Void, Never>?
     private let dragType = UTType.data
     var availableHeight: CGFloat = 680
     var showsRelayPanel = true
@@ -25,6 +28,20 @@ struct PopoverRootView: View {
                     if showingSettings {
                         DisplaySettingsView(showsRelayPanel: showsRelayPanel)
                     } else {
+                        if store.config.display.showRoutingCard,
+                           let routing = store.routingSnapshot,
+                           routing.hasAnyAvailablePool {
+                            RoutingCardView(
+                                snapshot: routing,
+                                collapsed: store.config.routingCardCollapsed,
+                                isSwitchingAccount: store.isSwitchingAccount,
+                                canSwitchAccount: { store.canSwitchAccount($0) },
+                                onToggleCollapse: { store.setRoutingCardCollapsed($0) },
+                                onSwitchAccount: { serviceID in
+                                    _ = store.switchCLIAccount(serviceID)
+                                }
+                            )
+                        }
                         if store.states.isEmpty {
                             Text("未选择任何渠道商")
                                 .font(.system(size: 12))
@@ -81,8 +98,16 @@ struct PopoverRootView: View {
                 .padding(.trailing, 2)
             }
             if !showingSettings {
-                if let error = store.configSaveError {
-                    Text(error).font(.system(size: 10)).foregroundColor(Theme.red)
+                if let error = store.configSaveError ?? store.accountError {
+                    Text(error)
+                        .font(.system(size: 10))
+                        .foregroundColor(Theme.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let notice = store.accountNotice {
+                    Text(notice)
+                        .font(.system(size: 10))
+                        .foregroundColor(Theme.green)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 footer
             }
@@ -91,6 +116,28 @@ struct PopoverRootView: View {
         .frame(width: 360, height: min(680, availableHeight))
         .background(VisualEffectBackground())
         .preferredColorScheme(.dark)
+        .onDisappear { cancelQuitConfirmation() }
+    }
+
+    private func cancelQuitConfirmation() {
+        quitResetTask?.cancel()
+        quitResetTask = nil
+        confirmingQuit = false
+    }
+
+    private func armQuitConfirmation() {
+        quitResetTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            confirmingQuit = true
+        }
+        quitResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                confirmingQuit = false
+            }
+            quitResetTask = nil
+        }
     }
 
     private var header: some View {
@@ -103,6 +150,7 @@ struct PopoverRootView: View {
                 .foregroundColor(.white)
             Spacer()
             Button {
+                cancelQuitConfirmation()
                 showingSettings.toggle()
             } label: {
                 HStack(spacing: 4) {
@@ -130,6 +178,7 @@ struct PopoverRootView: View {
             }
             Spacer()
             Button {
+                cancelQuitConfirmation()
                 Task { await store.refresh() }
             } label: {
                 HStack(spacing: 4) {
@@ -145,14 +194,55 @@ struct PopoverRootView: View {
             .buttonStyle(.plain)
             .disabled(store.isRefreshing)
 
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Image(systemName: "power").font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Theme.subGray)
+            if confirmingQuit {
+                HStack(spacing: 5) {
+                    Button {
+                        cancelQuitConfirmation()
+                        NSApp.terminate(nil)
+                    } label: {
+                        Text("确认退出")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Theme.red))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("confirm-quit-button")
+                    .help("再次点击以退出 TokenDeck")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            cancelQuitConfirmation()
+                        }
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 10))
+                            .foregroundColor(Theme.subGray)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("cancel-quit-button")
+                }
+            } else {
+                Button {
+                    armQuitConfirmation()
+                } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(hoveringQuit ? Theme.red : Theme.subGray)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            Circle().fill(hoveringQuit ? Theme.red.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveringQuit = $0 }
+                .accessibilityIdentifier("quit-button")
+                .help("退出 TokenDeck（需二次确认）")
             }
-            .buttonStyle(.plain)
-            .help("退出")
         }
         .padding(.top, 2)
     }

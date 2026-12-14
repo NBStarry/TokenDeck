@@ -17,17 +17,43 @@ CONFIG = Path.home() / '.config/usage-bar'
 CACHE = Path.home() / 'Library/Caches/TokenDeck-preview'
 REPO = 'https://github.com/NBStarry/TokenDeck.git'
 
+ALLOWED_ROOT_FILES = frozenset({
+    'index.html',
+    'favicon.ico',
+    'favicon.png',
+    'favicon.svg',
+    'robots.txt',
+})
+ALLOWED_STATIC_DIRS = frozenset({'assets', '_app', 'icons'})
+ALLOWED_ASSET_SUFFIXES = frozenset({
+    '.js', '.mjs', '.css', '.svg', '.png', '.ico', '.webp', '.woff', '.woff2', '.ttf',
+})
+APPROVED_PUBLIC_IDS = frozenset({'codex-1', 'deepseek'})
+APPROVED_TOP_KEYS = frozenset({'schemaVersion', 'mode', 'capturedAt', 'publishedAt', 'services'})
+FORBIDDEN_TOKENS = ('"routing"', 'antigravity', 'openrouter')
 
-def stamp(value):
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError(f'Unexpected redirect ({code})')
+
+
+def parse_stamp(value):
     if not isinstance(value, str):
         return None
     try:
         parsed = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
         if parsed.tzinfo is None:
             return None
-        return parsed.astimezone(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+        utc = parsed.astimezone(dt.timezone.utc)
+        return utc, utc.isoformat().replace('+00:00', 'Z')
     except ValueError:
         return None
+
+
+def stamp(value):
+    parsed = parse_stamp(value)
+    return parsed[1] if parsed is not None else None
 
 
 def number(value):
@@ -44,31 +70,44 @@ def count(value):
 
 
 def clean_usage(raw, kind):
+    if not isinstance(raw, dict):
+        raise ValueError('Invalid usage object')
     result = {'windows': [], 'plan': None, 'balance': None}
     if kind == 'codexWham':
         if raw.get('plan') in ('Free', 'Plus', 'Pro', 'Team', 'Business', 'Enterprise', 'Edu'):
             result['plan'] = raw['plan']
         for window in raw.get('windows', []):
-            if window.get('label') not in ('周', '5 小时'):
+            if not isinstance(window, dict) or window.get('label') not in ('周', '5 小时'):
                 continue
-            result['windows'].append({'label': window['label'], 'pct': number(window['pct']),
-                                      'resetAt': stamp(window.get('resetAt'))})
+            result['windows'].append({
+                'label': window['label'],
+                'pct': number(window['pct']),
+                'resetAt': stamp(window.get('resetAt')),
+            })
         credits = raw.get('resetCredits')
         if isinstance(credits, dict):
             safe = {'availableCount': count(credits['availableCount'])}
             if credits.get('applicableCount') is not None:
                 safe['applicableCount'] = count(credits['applicableCount'])
             if isinstance(credits.get('credits'), list):
-                safe['credits'] = [{'expiresAt': stamp(c.get('expiresAt')), 'applicable': c.get('applicable') is True}
-                                   for c in credits['credits']]
+                safe['credits'] = [
+                    {'expiresAt': stamp(c.get('expiresAt')), 'applicable': c.get('applicable') is True}
+                    for c in credits['credits']
+                    if isinstance(c, dict)
+                ]
             result['resetCredits'] = safe
     else:
         info = raw.get('apiInfo', {})
+        if not isinstance(info, dict):
+            raise ValueError('Missing DeepSeek apiInfo')
         balances = []
         for balance in info.get('balances', []):
-            if balance.get('currency') not in ('CNY', 'USD'):
+            if not isinstance(balance, dict) or balance.get('currency') not in ('CNY', 'USD'):
                 raise ValueError('Unsupported currency')
-            balances.append({'currency': balance['currency'], **{k: number(balance[k]) for k in ('total', 'toppedUp', 'granted')}})
+            balances.append({
+                'currency': balance['currency'],
+                **{k: number(balance[k]) for k in ('total', 'toppedUp', 'granted')},
+            })
         if not balances:
             raise ValueError('Missing DeepSeek balance')
         result['apiInfo'] = {'balances': balances}
@@ -77,35 +116,158 @@ def clean_usage(raw, kind):
     return result
 
 
+def assert_safe_public_payload(payload):
+    """Fail-closed invariant ensuring routing and antigravity-* never leak into public exports."""
+    if not isinstance(payload, dict):
+        raise ValueError('Public payload must be an object')
+    if 'routing' in payload or not set(payload.keys()).issubset(APPROVED_TOP_KEYS):
+        raise ValueError('Forbidden top-level key in public payload')
+    services = payload.get('services')
+    if not isinstance(services, list) or len(services) != len(APPROVED_PUBLIC_IDS):
+        raise ValueError('Public payload must contain exactly two approved services')
+    exported_ids = set()
+    for svc in services:
+        if not isinstance(svc, dict) or 'routing' in svc:
+            raise ValueError('Invalid service entry in public payload')
+        cfg = svc.get('config')
+        if not isinstance(cfg, dict):
+            raise ValueError('Missing service config in public payload')
+        sid = cfg.get('id')
+        if not isinstance(sid, str) or sid not in APPROVED_PUBLIC_IDS or sid.lower().startswith('antigravity'):
+            raise ValueError('Unapproved service ID in public payload')
+        exported_ids.add(sid)
+        usage = (svc.get('status') or {}).get('usage') or {}
+        if not isinstance(usage, dict) or 'routing' in usage:
+            raise ValueError('Invalid usage in public payload')
+        api_info = usage.get('apiInfo')
+        if isinstance(api_info, dict) and 'openRouter' in api_info:
+            raise ValueError('Forbidden openRouter field in public payload')
+    if exported_ids != APPROVED_PUBLIC_IDS:
+        raise ValueError('Approved public service set mismatch')
+    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).lower()
+    for token in FORBIDDEN_TOKENS:
+        if token in encoded:
+            raise ValueError(f'Forbidden token detected in public payload: {token}')
+
+
 def sanitize(snapshot, selection):
-    selected = [('codexWham', selection['codexServiceID'], 'codex-1', 'Codex · 个人账号', '#10A37F'),
-                ('deepseek', 'deepseek', 'deepseek', 'DeepSeek', '#4D6BFE')]
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('services'), list):
+        raise ValueError('Invalid relay snapshot')
+    if not isinstance(selection, dict):
+        raise ValueError('Invalid preview selection')
+    codex_id = selection.get('codexServiceID')
+    if not isinstance(codex_id, str) or not codex_id or codex_id.lower().startswith('antigravity'):
+        raise ValueError('Invalid codexServiceID selection')
+
+    selected = [
+        ('codexWham', codex_id, 'codex-1', 'Codex · 个人账号', '#10A37F'),
+        ('deepseek', 'deepseek', 'deepseek', 'DeepSeek', '#4D6BFE'),
+    ]
     services, dates = [], []
     for kind, source_id, public_id, title, accent in selected:
-        matches = [s for s in snapshot['services'] if s.get('config', {}).get('id') == source_id
-                   and s['config'].get('fetcher') == kind]
+        matches = [
+            s for s in snapshot['services']
+            if isinstance(s, dict)
+            and isinstance(s.get('config'), dict)
+            and s['config'].get('id') == source_id
+            and not str(s['config'].get('id', '')).lower().startswith('antigravity')
+            and s['config'].get('fetcher') == kind
+        ]
         if len(matches) != 1:
             raise ValueError('Approved service missing or ambiguous; no fallback allowed')
-        raw = matches[0]['status']
+        raw = matches[0].get('status')
+        if not isinstance(raw, dict):
+            raise ValueError('Approved service status invalid')
         state = raw.get('kind')
         if state not in ('ok', 'stale'):
             raise ValueError('Approved service has no usage; keep previously published snapshot')
         date_key = 'fetchedAt' if state == 'ok' else 'cachedAt'
-        timestamp = stamp(raw.get(date_key))
-        if not timestamp:
+        parsed_date = parse_stamp(raw.get(date_key))
+        if parsed_date is None:
             raise ValueError('Missing usage timestamp')
-        dates.append(timestamp)
-        status = {'kind': state, date_key: timestamp, 'usage': clean_usage(raw['usage'], kind)}
+        dates.append(parsed_date)
+        status = {'kind': state, date_key: parsed_date[1], 'usage': clean_usage(raw.get('usage'), kind)}
         if state == 'stale':
             status['error'] = '上次数据'
-        display = {k: True for k in ('plan', 'fiveHour', 'weekly', 'resetCountdown', 'updatedAt', 'balance', 'used', 'requestCount')}
+        display = {
+            k: True
+            for k in ('plan', 'fiveHour', 'weekly', 'resetCountdown', 'updatedAt', 'balance', 'used', 'requestCount')
+        }
         display['models'] = False
-        services.append({'config': {'id': public_id, 'title': title, 'accent': accent, 'fetcher': kind,
-                                     'category': 'subscription' if kind == 'codexWham' else 'apiUsage',
-                                     'enabled': True, 'credentialFile': None, 'display': display},
-                         'status': status, 'isCurrentAccount': False})
-    return {'schemaVersion': 1, 'mode': 'live', 'capturedAt': min(dates),
-            'publishedAt': dt.datetime.now(dt.timezone.utc).isoformat(), 'services': services}
+        services.append({
+            'config': {
+                'id': public_id,
+                'title': title,
+                'accent': accent,
+                'fetcher': kind,
+                'category': 'subscription' if kind == 'codexWham' else 'apiUsage',
+                'enabled': True,
+                'credentialFile': None,
+                'display': display,
+            },
+            'status': status,
+            'isCurrentAccount': False,
+        })
+
+    # 按真实 UTC datetime 比较而非字符串字典序,修复小数秒(.500000Z < Z)误判。
+    captured_at = min(dates, key=lambda item: item[0])[1]
+    published_at = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+    output = {
+        'schemaVersion': 1,
+        'mode': 'live',
+        'capturedAt': captured_at,
+        'publishedAt': published_at,
+        'services': services,
+    }
+    assert_safe_public_payload(output)
+    return output
+
+
+def copy_preview_assets(build: Path, target: Path):
+    """Copy only whitelisted static preview files; reject symlinks, dotfiles, JSON, and source maps."""
+    build_root = build.resolve()
+    if not build_root.is_dir():
+        raise ValueError('Build the preview first')
+    index_src = build_root / 'index.html'
+    if not index_src.is_file() or index_src.is_symlink():
+        raise ValueError('Build the preview first')
+
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(build_root.iterdir()):
+        if entry.is_symlink() or entry.name.startswith('.'):
+            continue
+        if entry.is_file():
+            if entry.name in ALLOWED_ROOT_FILES:
+                shutil.copyfile(entry, target / entry.name)
+            continue
+        if entry.is_dir() and entry.name in ALLOWED_STATIC_DIRS:
+            for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
+                cur_dir = Path(dirpath)
+                # 剪枝隐藏目录与符号链接目录
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if not d.startswith('.') and not (cur_dir / d).is_symlink()
+                )
+                for fname in sorted(filenames):
+                    if fname.startswith('.'):
+                        continue
+                    src = cur_dir / fname
+                    if src.is_symlink() or not src.is_file():
+                        continue
+                    resolved = src.resolve()
+                    try:
+                        resolved.relative_to(build_root)
+                    except ValueError:
+                        continue
+                    if src.suffix.lower() not in ALLOWED_ASSET_SUFFIXES:
+                        continue
+                    rel = src.relative_to(build_root)
+                    dst = target / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+
+    if not (target / 'index.html').is_file():
+        raise ValueError('Missing index.html after whitelisted asset copy')
 
 
 def read_local():
@@ -113,9 +275,12 @@ def read_local():
     port = relay['port']
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError('Invalid relay port')
-    request = urllib.request.Request(f'http://127.0.0.1:{port}/usage',
-                                     headers={'Authorization': 'Bearer ' + relay['secret']})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as response:
+    request = urllib.request.Request(
+        f'http://127.0.0.1:{port}/usage',
+        headers={'Authorization': 'Bearer ' + relay['secret']},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    with opener.open(request, timeout=10) as response:
         snapshot = json.load(response)
     return sanitize(snapshot, json.loads((CONFIG / 'preview.json').read_text()))
 
@@ -129,13 +294,14 @@ def run(*args, cwd=None, input=None):
 
 
 def publish(data):
+    assert_safe_public_payload(data)
     build = ROOT / 'tauri/build-preview'
     if not (build / 'index.html').is_file():
         raise ValueError('Build the preview first')
-    # Copy only this dedicated static build. Never use a checkout or home directory as deployment root.
+    # Copy only whitelisted files from this dedicated static build. Never copy arbitrary files or symlinks.
     with tempfile.TemporaryDirectory(prefix='publish-', dir=CACHE) as directory:
         target = Path(directory)
-        shutil.copytree(build, target, dirs_exist_ok=True)
+        copy_preview_assets(build, target)
         (target / 'usage.json').write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n')
         (target / '.nojekyll').touch()
         run('git', 'init', '-q', '-b', 'gh-pages', cwd=target)
@@ -186,8 +352,11 @@ def main():
         try:
             data = read_local()
             if args.output:
+                assert_safe_public_payload(data)
                 args.output.parent.mkdir(parents=True, exist_ok=True)
-                args.output.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n')
+                tmp = args.output.with_name(f'.{args.output.name}.tmp.{os.getpid()}')
+                tmp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + '\n')
+                os.replace(tmp, args.output)
                 print('Exported two approved services')
             else:
                 print(publish(data))

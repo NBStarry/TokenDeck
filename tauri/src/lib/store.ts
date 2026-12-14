@@ -3,11 +3,20 @@
 // that refresh the stores whenever the backend emits usage-updated / config-updated.
 
 import { writable } from 'svelte/store';
-import type { AppConfig, ServiceSnapshot } from '$lib/types';
-import { getSnapshots, getConfig, isMobile, refreshNow, onUsageUpdated, onConfigUpdated } from '$lib/api';
+import type { AppConfig, RoutingSnapshot, ServiceSnapshot } from '$lib/types';
+import {
+  getSnapshots,
+  getConfig,
+  getRouting,
+  isMobile,
+  refreshNow,
+  onUsageUpdated,
+  onConfigUpdated,
+} from '$lib/api';
 
 export const snapshots = writable<ServiceSnapshot[]>([]);
 export const config = writable<AppConfig | null>(null);
+export const routing = writable<RoutingSnapshot | null>(null);
 export const lastUpdated = writable<Date | null>(null);
 export const isRefreshing = writable<boolean>(false);
 
@@ -18,9 +27,13 @@ function displayTitle(id: string, title: string): string {
   return id === 'codex' ? 'Codex' : title;
 }
 
-function normalizeConfigTitles(data: AppConfig): AppConfig {
+function normalizeConfig(data: AppConfig): AppConfig {
   return {
     ...data,
+    display: {
+      showRoutingCard: data.display?.showRoutingCard ?? true,
+    },
+    routingCardCollapsed: data.routingCardCollapsed ?? false,
     services: data.services.map((service) => ({
       ...service,
       title: displayTitle(service.id, service.title),
@@ -45,10 +58,38 @@ async function refreshSnapshots(): Promise<void> {
   lastUpdated.set(new Date());
 }
 
+// Fetch routing snapshot without ever blocking or breaking snapshot updates.
+async function refreshRouting(): Promise<void> {
+  try {
+    const data = await getRouting();
+    routing.set(data);
+  } catch {
+    routing.set(null);
+  }
+}
+
 // Fetch config and update store.
 async function refreshConfig(): Promise<void> {
   const data = await getConfig();
-  config.set(normalizeConfigTitles(data));
+  config.set(normalizeConfig(data));
+}
+
+let manualRefreshInFlight = false;
+
+// Trigger a backend refresh with visible spinner feedback and single-flight guard.
+export async function triggerRefresh(): Promise<void> {
+  if (manualRefreshInFlight) return;
+  manualRefreshInFlight = true;
+  isRefreshing.set(true);
+  try {
+    await refreshNow();
+    await Promise.all([refreshSnapshots(), refreshRouting()]);
+  } catch {
+    // Errors are surfaced via stale/error service statuses from the backend.
+  } finally {
+    manualRefreshInFlight = false;
+    isRefreshing.set(false);
+  }
 }
 
 // init() should be called once from the root layout on mount.
@@ -60,7 +101,7 @@ export async function init(): Promise<void> {
   // Register listeners FIRST so the backend's startup-refresh emit isn't missed
   // (the Rust first refresh can complete before the initial fetch below resolves).
   await onUsageUpdated(async () => {
-    await refreshSnapshots();
+    await Promise.all([refreshSnapshots(), refreshRouting()]);
   });
   await onConfigUpdated(async () => {
     await refreshConfig();
@@ -70,14 +111,14 @@ export async function init(): Promise<void> {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        refreshNow().catch(() => {});
+        triggerRefresh().catch(() => {});
       }
     });
   }
 
   isRefreshing.set(true);
   try {
-    await Promise.all([refreshSnapshots(), refreshConfig()]);
+    await Promise.all([refreshSnapshots(), refreshConfig(), refreshRouting()]);
   } finally {
     isRefreshing.set(false);
   }

@@ -1,28 +1,182 @@
 import type { ServiceStatus, ServiceDisplayOptions, Usage } from './types';
+import {
+  THEME_COLORS,
+  barColor,
+  isFiveHourWindow,
+  isUnstartedFiveHourWindow,
+  isWeeklyWindow,
+} from './theme';
 
-export function cardSummary(status: ServiceStatus, display: ServiceDisplayOptions): string {
-  if (status.kind === 'loading') return '加载中…';
-  if (status.kind === 'error') return '加载失败';
-  return (status.kind === 'stale' ? '缓存 · ' : '') + usageSummary(status.usage, display);
+export interface SummarySegment {
+  label?: string;
+  value: string;
+  color?: string;
+  tabular?: boolean;
+  isPrefix?: boolean;
 }
 
-function usageSummary(usage: Usage, display: ServiceDisplayOptions): string {
-  const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 1, notation: value >= 10000 ? 'compact' : 'standard' });
-  const money = (value: number) => value.toFixed(2);
+function formatNumber(value: number): string {
+  return value.toLocaleString(undefined, {
+    maximumFractionDigits: 1,
+    notation: value >= 10000 ? 'compact' : 'standard',
+  });
+}
+
+function formatMoney(value: number): string {
+  return value.toFixed(2);
+}
+
+function shortWindowLabel(label: string): string {
+  if (isFiveHourWindow({ label })) return '5时';
+  if (isWeeklyWindow({ label })) return '周';
+  return label;
+}
+
+function usageSegments(usage: Usage, display: ServiceDisplayOptions): SummarySegment[] {
   const info = usage.apiInfo;
   if (info?.quotas) {
-    const parts = info.quotas.flatMap(q => {
+    const parts: SummarySegment[] = [];
+    for (const q of info.quotas) {
       const name = q.id === 'cloud_desktop' ? '云' : q.id === 'non_cloud' ? '非云' : q.name;
-      return display.balance ? [name + '余' + number(q.remaining)] : display.used ? [name + '用' + number(q.used)] : [];
-    });
-    return parts.join(' / ') || '额度已隐藏';
+      if (display.balance) {
+        parts.push({ value: `${name}余${formatNumber(q.remaining)}`, tabular: true });
+      } else if (display.used) {
+        parts.push({ value: `${name}用${formatNumber(q.used)}`, tabular: true });
+      }
+    }
+    return parts.length > 0 ? parts : [{ value: '额度已隐藏', color: THEME_COLORS.subGray }];
   }
+
+  if (info?.openRouter) {
+    const router = info.openRouter;
+    const scope = router.scope === 'account' ? '账户' : 'Key';
+    if (display.balance) {
+      if (router.remaining != null && Number.isFinite(router.remaining)) {
+        return [{ label: `${scope}余`, value: `$${formatMoney(router.remaining)}`, tabular: true }];
+      }
+      return [
+        {
+          value: router.limit == null ? `${scope}未设限额` : `${scope}额度未知`,
+          color: THEME_COLORS.subGray,
+        },
+      ];
+    }
+    if (display.used) {
+      return [{ label: `${scope}用`, value: `$${formatMoney(router.used)}`, tabular: true }];
+    }
+    return [{ value: '额度已隐藏', color: THEME_COLORS.subGray }];
+  }
+
   if (info?.balances) {
-    const amount = display.balance ? info.balances.map(b => b.currency + ' ' + money(b.total)).join(' / ') : '余额已隐藏';
-    return (info.isAvailable === false ? '不可用 · ' : '') + (amount || '余额未知');
+    const segments: SummarySegment[] = [];
+    if (info.isAvailable === false) {
+      segments.push({ value: '不可用', color: THEME_COLORS.amber, isPrefix: true });
+    }
+    if (!display.balance) {
+      segments.push({ value: '余额已隐藏', color: THEME_COLORS.subGray });
+      return segments;
+    }
+    if (info.balances.length === 0) {
+      segments.push({ value: '余额未知', color: THEME_COLORS.subGray });
+      return segments;
+    }
+    for (const b of info.balances) {
+      segments.push({
+        label: b.currency,
+        value: formatMoney(b.total),
+        tabular: true,
+      });
+    }
+    return segments;
   }
-  if (info?.models) return '暂无额度查询';
-  if (usage.balance) return display.balance ? '余' + usage.balance.currency + money(usage.balance.balance) : '余额已隐藏';
-  return usage.windows.filter(w => w.label === '5 小时' ? display.fiveHour : w.label === '周' ? display.weekly : true)
-    .map(w => w.label + ' ' + number(Math.min(100, Math.max(0, w.pct))) + '%').join(' / ') || '无可展示内容';
+
+  if (info?.models) {
+    return [{ value: '暂无额度查询', color: THEME_COLORS.subGray }];
+  }
+
+  if (usage.balance) {
+    if (!display.balance) {
+      return [{ value: '余额已隐藏', color: THEME_COLORS.subGray }];
+    }
+    return [
+      {
+        value: `余${usage.balance.currency}${formatMoney(usage.balance.balance)}`,
+        tabular: true,
+      },
+    ];
+  }
+
+  const visibleWindows = usage.windows.filter((w) => {
+    if (isFiveHourWindow(w)) return display.fiveHour;
+    if (isWeeklyWindow(w)) return display.weekly;
+    return true;
+  });
+
+  if (visibleWindows.length > 0) {
+    return visibleWindows.map((w) => {
+      const label = shortWindowLabel(w.label);
+      if (isUnstartedFiveHourWindow(w)) {
+        return {
+          label,
+          value: '未启',
+          color: THEME_COLORS.subGray,
+          tabular: false,
+        };
+      }
+      const pct = Math.min(100, Math.max(0, w.pct));
+      return {
+        label,
+        value: `${formatNumber(pct)}%`,
+        color: barColor(pct),
+        tabular: true,
+      };
+    });
+  }
+
+  if (usage.resetCredits) {
+    return [
+      {
+        label: '重置券',
+        value: `${usage.resetCredits.availableCount}次`,
+        color: THEME_COLORS.labelGray,
+        tabular: true,
+      },
+    ];
+  }
+
+  return [{ value: '无可展示内容', color: THEME_COLORS.subGray }];
+}
+
+export function cardSummarySegments(
+  status: ServiceStatus,
+  display: ServiceDisplayOptions
+): SummarySegment[] {
+  if (status.kind === 'loading') {
+    return [{ value: '加载中…', color: THEME_COLORS.subGray }];
+  }
+  if (status.kind === 'error') {
+    return [{ value: '加载失败', color: THEME_COLORS.red }];
+  }
+  const body = usageSegments(status.usage, display);
+  if (status.kind === 'stale') {
+    return [{ value: '缓存', color: THEME_COLORS.amber, isPrefix: true }, ...body];
+  }
+  return body;
+}
+
+function formatSegmentText(seg: SummarySegment): string {
+  if (!seg.label) return seg.value;
+  // Compact currency/prefix join for OpenRouter (e.g. "账户余$12.34")
+  if (seg.label.endsWith('余') || seg.label.endsWith('用')) {
+    return `${seg.label}${seg.value}`;
+  }
+  return `${seg.label} ${seg.value}`;
+}
+
+export function cardSummary(status: ServiceStatus, display: ServiceDisplayOptions): string {
+  const segments = cardSummarySegments(status, display);
+  const prefixes = segments.filter((s) => s.isPrefix).map((s) => s.value);
+  const items = segments.filter((s) => !s.isPrefix).map(formatSegmentText);
+  const body = items.join(' | ');
+  return prefixes.length > 0 ? `${prefixes.join(' · ')} · ${body}` : body;
 }

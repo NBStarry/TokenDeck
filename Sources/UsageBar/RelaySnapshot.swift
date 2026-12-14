@@ -4,14 +4,29 @@ import Foundation
 // 注意：直接编码 ServiceConfig 会得到 fetcher:"claudeOAuth"（Swift rawValue），
 // 但契约要求 "claudeOauth"（手机 types.ts FetcherKind），因此这里使用 RelayConfig 镜像。
 
-private struct RelayPayload: Encodable { let ts: String?; let services: [RelayService] }
+private struct RelayPayload: Encodable {
+    let ts: String?
+    let services: [RelayService]
+    let routing: QuotaRoutingSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case ts, services, routing
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ts, forKey: .ts)
+        try c.encode(services, forKey: .services)
+        try c.encodeIfPresent(routing, forKey: .routing)
+    }
+}
 
 private struct RelayConfig: Encodable {
     let id: String
     let title: String
     let accent: String
     let category: String   // "subscription" | "apiUsage"
-    let fetcher: String    // "claudeOauth" | "codexWham" | "newAPI"
+    let fetcher: String    // "claudeOauth" | "codexWham" | "newAPI" | "deepseek" | "yicloud" | "unsupported"
     let credentialFile: String?
     let enabled: Bool
     let display: ServiceDisplayOptions
@@ -43,12 +58,55 @@ private struct RelayStatus: Encodable {
     let message: String?
 }
 
-nonisolated(unsafe) private let isoFmt: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime]
-    return f
-}()
-private func iso(_ d: Date?) -> String? { d.map { isoFmt.string(from: $0) } }
+private func iso(_ d: Date?) -> String? {
+    d?.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!))
+}
+
+private func finite(_ value: Double, fallback: Double = 0) -> Double {
+    value.isFinite ? value : fallback
+}
+
+private func finiteOptional(_ value: Double?) -> Double? {
+    guard let value, value.isFinite else { return nil }
+    return value
+}
+
+private func sanitizeAPIInfo(_ info: APIInfo) -> APIInfo {
+    let balances = info.balances?.map { b in
+        APIBalance(
+            currency: b.currency,
+            total: finite(b.total),
+            toppedUp: finite(b.toppedUp),
+            granted: finite(b.granted)
+        )
+    }
+    let openRouter = info.openRouter.map { r in
+        OpenRouterInfo(
+            scope: r.scope,
+            used: finite(r.used),
+            remaining: finiteOptional(r.remaining),
+            limit: finiteOptional(r.limit),
+            reset: r.reset
+        )
+    }
+    let quotas = info.quotas?.map { q in
+        EnvironmentQuota(
+            id: q.id,
+            name: q.name,
+            used: finite(q.used),
+            remaining: finite(q.remaining),
+            total: finite(q.total),
+            resetsAt: q.resetsAt
+        )
+    }
+    return APIInfo(
+        balances: balances,
+        isAvailable: info.isAvailable,
+        models: info.models,
+        openRouter: openRouter,
+        quotas: quotas
+    )
+}
 
 // 将 BillingCategory 转换为契约 JSON 字符串（与手机 types.ts 对齐）。
 private func categoryString(_ c: BillingCategory) -> String {
@@ -64,6 +122,7 @@ private func fetcherString(_ f: FetcherKind) -> String {
     switch f {
     case .claudeOAuth: return "claudeOauth"
     case .codexWham:   return "codexWham"
+    case .antigravityLocal: return "unsupported" // Prevent older mobile decoders from crashing.
     case .newAPI:      return "newAPI"
     case .deepseek: return "deepseek"
     case .yicloud: return "yicloud"
@@ -89,13 +148,15 @@ private func mapConfig(_ c: ServiceConfig) -> RelayConfig {
 private func mapUsage(_ u: Usage) -> RelayUsage {
     RelayUsage(
         plan: u.plan,
-        windows: u.windows.map { RelayWindow(label: $0.label, pct: $0.pct, resetAt: iso($0.resetAt)) },
+        windows: u.windows.map {
+            RelayWindow(label: $0.label, pct: min(100, max(0, finite($0.pct))), resetAt: iso($0.resetAt))
+        },
         balance: u.balance.map { b in
-            RelayBalance(balance: b.balance, used: b.used, currency: b.currency,
+            RelayBalance(balance: finite(b.balance), used: finite(b.used), currency: b.currency,
                          requestCount: b.requestCount,
                          models: b.models.map { RelayModel(name: $0.name, vendor: $0.vendor) })
         },
-        apiInfo: u.apiInfo,
+        apiInfo: u.apiInfo.map(sanitizeAPIInfo),
         resetCredits: u.resetCredits.map { r in
             RelayResetCredits(availableCount: r.availableCount, applicableCount: r.applicableCount,
                               credits: r.credits?.map { RelayResetCredit(expiresAt: iso($0.expiresAt), applicable: $0.applicable) })
@@ -115,11 +176,99 @@ private func mapStatus(_ s: ServiceStatus) -> RelayStatus {
     }
 }
 
-func relayPayloadJSON(states: [ServiceRuntime], lastUpdated: Date?) -> Data {
+/// 严格编码中转响应 JSON：编码失败时抛错，绝不静默返回空列表。
+func encodeRelayPayloadJSON(
+    states: [ServiceRuntime],
+    lastUpdated: Date?,
+    routing: QuotaRoutingSnapshot? = nil
+) throws -> Data {
     let payload = RelayPayload(
         ts: iso(lastUpdated),
-        services: states.map { RelayService(config: mapConfig($0.config), status: mapStatus($0.status), isCurrentAccount: $0.isCurrentAccount) })
+        services: states.map {
+            RelayService(
+                config: mapConfig($0.config),
+                status: mapStatus($0.status),
+                isCurrentAccount: $0.isCurrentAccount
+            )
+        },
+        routing: routing?.sanitized()
+    )
     let enc = JSONEncoder()
     enc.outputFormatting = [.withoutEscapingSlashes]
-    return (try? enc.encode(payload)) ?? Data("{\"services\":[]}".utf8)
+    return try enc.encode(payload)
+}
+
+/// 兼容旧调用点；编码失败返回空 Data（由 RelayServer 判定为 HTTP 500，绝不返回 200 空列表）。
+func relayPayloadJSON(
+    states: [ServiceRuntime],
+    lastUpdated: Date?,
+    routing: QuotaRoutingSnapshot? = nil
+) -> Data {
+    (try? encodeRelayPayloadJSON(states: states, lastUpdated: lastUpdated, routing: routing)) ?? Data()
+}
+
+/// 按版本号懒序列化的中转快照缓存：状态变更仅递增版本号，无手机拉取时零编码开销。
+final class RelaySnapshotCache: @unchecked Sendable {
+    struct Input {
+        let states: [ServiceRuntime]
+        let lastUpdated: Date?
+        let routing: QuotaRoutingSnapshot?
+    }
+
+    private let lock = NSLock()
+    private var version: UInt64 = 1
+    private var encodedVersion: UInt64 = 0
+    private var cachedData: Data?
+    private var latestInput: Input
+    private let encoder: (Input) throws -> Data
+    private var _encodeCount: Int = 0
+
+    var encodeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _encodeCount
+    }
+
+    init(
+        initial: Input,
+        encoder: @escaping (Input) throws -> Data = { input in
+            try encodeRelayPayloadJSON(
+                states: input.states,
+                lastUpdated: input.lastUpdated,
+                routing: input.routing
+            )
+        }
+    ) {
+        self.latestInput = initial
+        self.encoder = encoder
+    }
+
+    func update(states: [ServiceRuntime], lastUpdated: Date?, routing: QuotaRoutingSnapshot?) {
+        lock.lock()
+        latestInput = Input(states: states, lastUpdated: lastUpdated, routing: routing)
+        version &+= 1
+        lock.unlock()
+    }
+
+    func data() -> Data? {
+        lock.lock()
+        if encodedVersion == version, let cached = cachedData {
+            lock.unlock()
+            return cached
+        }
+        let targetVersion = version
+        let snapshotInput = latestInput
+        lock.unlock()
+
+        let encoded = try? encoder(snapshotInput)
+
+        lock.lock()
+        _encodeCount += 1
+        if version == targetVersion {
+            cachedData = encoded
+            encodedVersion = targetVersion
+        }
+        lock.unlock()
+        return encoded
+    }
 }

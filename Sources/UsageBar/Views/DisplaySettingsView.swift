@@ -4,8 +4,21 @@ struct DisplaySettingsView: View {
     @EnvironmentObject var store: UsageStore
     var showsRelayPanel = true
 
-    // 手机中转面板：显示地址 + 二维码，供手机扫码配置。
-    private var relayPanel: some View {
+    @State private var keychainExpanded = false
+    @State private var codexExpanded = false
+    @State private var openRouterExpanded = false
+    @State private var relayExpanded = false
+    @State private var alertsExpanded = false
+
+    private var showRoutingCardBinding: Binding<Bool> {
+        Binding(
+            get: { store.config.display.showRoutingCard },
+            set: { store.setShowRoutingCard($0) }
+        )
+    }
+
+    // 手机中转面板内容：显示地址 + 二维码，供手机扫码配置（仅展开时构建）。
+    private var relayPanelContent: some View {
         let s = RelayConfigStore.loadOrCreate()
         let ipOpt = TailscaleAddress.current()
         let isDetected = ipOpt != nil
@@ -13,9 +26,6 @@ struct DisplaySettingsView: View {
         let url = isDetected ? "http://\(ip):\(s.port)" : ip
         let payload = "{\"url\":\"http://\(ip):\(s.port)\",\"secret\":\"\(s.secret)\"}"
         return VStack(alignment: .leading, spacing: 8) {
-            Text("手机中转")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white.opacity(0.92))
             Text(url)
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.8))
@@ -30,34 +40,111 @@ struct DisplaySettingsView: View {
                 .font(.system(size: 10))
                 .foregroundColor(.white.opacity(0.55))
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.black.opacity(0.24))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                )
-        )
+    }
+
+    private var keychainSummaryBadge: String? {
+        if store.isAuthorizingKeychain { return "授权中" }
+        if store.keychainNotice != nil { return "有提示" }
+        return "按需"
+    }
+
+    private var codexSummaryBadge: String? {
+        let count = store.config.codexAccounts.count
+        return count > 0 ? "\(count) 个账号" : nil
+    }
+
+    private var alertsSummaryBadge: String {
+        store.config.alerts.enabled ? "已开启" : "已关闭"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                Button(store.isAuthorizingKeychain ? "正在等待系统授权…" : "授权钥匙串访问") {
-                    Task { await store.authorizeKeychain() }
+            // 智能分流建议开关
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: showRoutingCardBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("显示智能分流建议")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.96))
+                        Text("在主面板顶部显示三池水位与任务分流建议")
+                            .font(.system(size: 10))
+                            .foregroundColor(Theme.subGray)
+                    }
                 }
-                .disabled(store.isAuthorizingKeychain)
-                Text("首次使用凭证助手时选择“始终允许”。主应用更新复用同一助手；助手自身升级时可能需重新授权。")
-                    .font(.system(size: 10)).foregroundColor(Theme.subGray)
-                if let notice = store.keychainNotice { Text(notice).font(.system(size: 10)) }
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("show-routing-card-toggle")
             }
-            CodexAccountSettingsView()
-            OpenRouterSettingsView()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.black.opacity(0.24))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
+            )
 
-            if showsRelayPanel { relayPanel }
+            // 钥匙串访问授权（默认折叠，有提示或授权中时自动展开）
+            CollapsibleSettingsGroup(
+                title: "钥匙串访问授权",
+                badge: keychainSummaryBadge,
+                expanded: Binding(
+                    get: { keychainExpanded || store.isAuthorizingKeychain || store.keychainNotice != nil },
+                    set: { keychainExpanded = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button(store.isAuthorizingKeychain ? "正在等待系统授权…" : "授权钥匙串访问") {
+                        Task { await store.authorizeKeychain() }
+                    }
+                    .disabled(store.isAuthorizingKeychain)
+                    Text("首次使用凭证助手时选择“始终允许”。主应用更新复用同一助手；助手自身升级时可能需重新授权。")
+                        .font(.system(size: 10))
+                        .foregroundColor(Theme.subGray)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let notice = store.keychainNotice {
+                        Text(notice)
+                            .font(.system(size: 10))
+                            .foregroundColor(Theme.labelGray)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
 
-            AlertSettingsView()
+            CollapsibleSettingsGroup(
+                title: "Codex 多账户",
+                badge: codexSummaryBadge,
+                expanded: $codexExpanded
+            ) {
+                CodexAccountSettingsView()
+            }
+
+            CollapsibleSettingsGroup(
+                title: "OpenRouter API Key",
+                badge: nil,
+                expanded: $openRouterExpanded
+            ) {
+                OpenRouterSettingsView()
+            }
+
+            if showsRelayPanel {
+                CollapsibleSettingsGroup(
+                    title: "手机中转",
+                    badge: nil,
+                    expanded: $relayExpanded
+                ) {
+                    relayPanelContent
+                }
+            }
+
+            CollapsibleSettingsGroup(
+                title: "订阅号告警",
+                badge: alertsSummaryBadge,
+                expanded: $alertsExpanded
+            ) {
+                AlertSettingsView()
+            }
 
             Text("上移或下移渠道将清除手动卡片顺序，恢复渠道排序。")
                 .font(.system(size: 10)).foregroundColor(Theme.subGray)
@@ -83,8 +170,59 @@ struct DisplaySettingsView: View {
 
             Text("保存到 ~/.config/usage-bar/config.json")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.58))
+                .foregroundColor(Theme.footGray)
         }
+    }
+}
+
+private struct CollapsibleSettingsGroup<Content: View>: View {
+    let title: String
+    let badge: String?
+    @Binding var expanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: expanded ? 8 : 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.94))
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(Theme.labelGray)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.white.opacity(0.09)))
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(Theme.subGray)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+
+            if expanded {
+                content()
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.black.opacity(0.24))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                )
+        )
     }
 }
 
@@ -128,15 +266,6 @@ private struct AlertSettingsView: View {
             }
             .opacity(store.config.alerts.enabled ? 1 : 0.55)
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.black.opacity(0.24))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                )
-        )
     }
 }
 
@@ -237,7 +366,7 @@ private struct ServiceDisplaySettingsRow: View {
                 Toggle(isOn: enabledBinding) {
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(Color(hex: config.accent))
+                            .fill(Theme.accessibleAccent(for: config))
                             .frame(width: 8, height: 8)
                         Text(config.title)
                             .font(.system(size: 12, weight: .semibold))

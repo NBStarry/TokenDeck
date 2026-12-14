@@ -67,19 +67,20 @@ final class QuotaTests: XCTestCase {
     }
 
     func testCacheRoundTripAndRejectsMislabelledLegacyCodex() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tokendeck-quota-cache-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
         let service = "codex-test-" + UUID().uuidString
-        let path = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".cache/usage-dashboard/\(service).json")
-        defer { try? FileManager.default.removeItem(at: path) }
+        let path = dir.appendingPathComponent("\(service).json")
         let usage = try parsed(weekly, detail: ["available_count": 1, "credits": [
             ["status": "available", "is_supported_by_plan": true, "expires_at": "2030-10-04T05:43:33Z"]]])
-        UsageCache.write(usage, service: service)
-        let cached = try XCTUnwrap(UsageCache.read(service)?.usage)
+        UsageCache.write(usage, service: service, directory: dir)
+        let cached = try XCTUnwrap(UsageCache.read(service, directory: dir)?.usage)
         XCTAssertEqual(cached.windows.first?.kind, .weekly)
         XCTAssertEqual(cached.resetCredits?.availableCount, 1)
         XCTAssertEqual(cached.resetCredits?.credits?.first?.expiresAt, usage.resetCredits?.credits?.first?.expiresAt)
         try Data("{\"windows\":[{\"label\":\"5 小时\",\"pct\":92}]}".utf8).write(to: path)
-        XCTAssertNil(UsageCache.read(service))
+        XCTAssertNil(UsageCache.read(service, directory: dir))
     }
 
     @MainActor func testCreditCardRendersAndRelayUsesISOExpiry() throws {

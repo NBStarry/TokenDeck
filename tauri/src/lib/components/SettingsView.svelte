@@ -1,9 +1,13 @@
 <script lang="ts">
   import { config, mobile } from '$lib/store';
   import {
+    setShowRoutingCard,
     setAlertsEnabled,
     setAlertThreshold,
     setAlertRule,
+    setWindowAlertEnabled,
+    setWindowAlertThreshold,
+    setWindowAlertRule,
     setAlertCooldownMinutes,
     setServiceEnabled,
     moveService,
@@ -12,7 +16,14 @@
     requestPinWidget,
     requestPinDoubleWidget,
   } from '$lib/api';
-  import type { BillingCategory, ServiceConfig, UsageAlertRule } from '$lib/types';
+  import { displayAccent, THEME_COLORS } from '$lib/theme';
+  import type {
+    AlertWindowKind,
+    ServiceConfig,
+    UsageAlertConfig,
+    UsageAlertRule,
+    WindowAlertConfig,
+  } from '$lib/types';
 
   // Display option definitions per category, matching DisplayContent.options(for:) in Swift
   interface DisplayOption {
@@ -21,25 +32,41 @@
   }
 
   function displayOptions(cfg: ServiceConfig): DisplayOption[] {
-    if (cfg.fetcher === 'deepseek') return [{ key: 'balance', label: '当前余额' }, { key: 'updatedAt', label: '更新时间' }];
-    if (cfg.fetcher === 'yicloud') return [{ key: 'models', label: '模型列表' }, { key: 'updatedAt', label: '更新时间' }];
-    const category = cfg.category;
-    if (category === 'subscription') {
+    if (cfg.fetcher === 'deepseek') {
       return [
-        { key: 'plan',           label: '套餐' },
-        { key: 'fiveHour',       label: '5 小时' },
-        { key: 'weekly',         label: '周额度' },
+        { key: 'balance', label: '当前余额' },
+        { key: 'updatedAt', label: '更新时间' },
+      ];
+    }
+    if (cfg.fetcher === 'openRouter' || cfg.id === 'openrouter') {
+      return [
+        { key: 'balance', label: '当前余额' },
+        { key: 'used', label: '历史消耗' },
+        { key: 'updatedAt', label: '更新时间' },
+      ];
+    }
+    if (cfg.fetcher === 'yicloud') {
+      return [
+        { key: 'models', label: '模型列表' },
+        { key: 'updatedAt', label: '更新时间' },
+      ];
+    }
+    if (cfg.category === 'subscription') {
+      return [
+        { key: 'plan', label: '套餐' },
+        { key: 'fiveHour', label: '5 小时' },
+        { key: 'weekly', label: '周额度' },
         { key: 'resetCountdown', label: '重置倒计时' },
-        { key: 'updatedAt',      label: '更新时间' },
+        { key: 'updatedAt', label: '更新时间' },
       ];
     }
     // apiUsage
     return [
-      { key: 'balance',      label: '当前余额' },
-      { key: 'used',         label: '历史消耗' },
+      { key: 'balance', label: '当前余额' },
+      { key: 'used', label: '历史消耗' },
       { key: 'requestCount', label: '请求次数' },
-      { key: 'models',       label: '模型列表' },
-      { key: 'updatedAt',    label: '更新时间' },
+      { key: 'models', label: '模型列表' },
+      { key: 'updatedAt', label: '更新时间' },
     ];
   }
 
@@ -54,37 +81,90 @@
     'usageExceedsThresholdOnly',
   ];
 
+  interface AlertWindowMeta {
+    kind: AlertWindowKind;
+    title: string;
+    dotColor: string;
+  }
+
+  const ALERT_WINDOWS: AlertWindowMeta[] = [
+    { kind: 'fiveHour', title: '5 小时', dotColor: THEME_COLORS.red },
+    { kind: 'weekly', title: '周额度', dotColor: THEME_COLORS.orange },
+  ];
+
+  function resolveWindowAlert(alerts: UsageAlertConfig, kind: AlertWindowKind): WindowAlertConfig {
+    if (kind === 'fiveHour') {
+      return (
+        alerts.fiveHour ?? {
+          enabled: true,
+          threshold: alerts.minimumUsagePercent ?? 60,
+          rule: alerts.rule ?? 'usageExceedsElapsedWindowPercent',
+          paceMultiplier: alerts.paceMultiplier ?? 1,
+        }
+      );
+    }
+    return (
+      alerts.weekly ?? {
+        enabled: true,
+        threshold: 80,
+        rule: 'usageExceedsThresholdOnly',
+        paceMultiplier: 1,
+      }
+    );
+  }
+
+  // --- Display handlers ---
+  function onShowRoutingCard(e: Event) {
+    const enabled = (e.target as HTMLInputElement).checked;
+    setShowRoutingCard(enabled).catch(() => {});
+  }
+
   // --- Alerts handlers ---
   function onAlertsEnabled(e: Event) {
-    setAlertsEnabled((e.target as HTMLInputElement).checked);
+    setAlertsEnabled((e.target as HTMLInputElement).checked).catch(() => {});
   }
 
-  function onThresholdInput(e: Event) {
-    setAlertThreshold(Number((e.target as HTMLInputElement).value));
+  function onWindowAlertEnabled(kind: AlertWindowKind, e: Event) {
+    const enabled = (e.target as HTMLInputElement).checked;
+    setWindowAlertEnabled(kind, enabled).catch(() => {});
   }
 
-  function onRuleChange(rule: UsageAlertRule) {
-    setAlertRule(rule);
+  function onWindowThresholdInput(kind: AlertWindowKind, e: Event) {
+    const percent = Number((e.target as HTMLInputElement).value);
+    if (!Number.isFinite(percent)) return;
+    setWindowAlertThreshold(kind, percent).catch(() => {
+      if (kind === 'fiveHour') {
+        setAlertThreshold(percent).catch(() => {});
+      }
+    });
+  }
+
+  function onWindowRuleChange(kind: AlertWindowKind, rule: UsageAlertRule) {
+    setWindowAlertRule(kind, rule).catch(() => {
+      if (kind === 'fiveHour') {
+        setAlertRule(rule).catch(() => {});
+      }
+    });
   }
 
   function onCooldownChange(delta: number) {
     if (!$config) return;
     const current = Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60));
     const next = Math.min(240, Math.max(1, current + delta));
-    setAlertCooldownMinutes(next);
+    setAlertCooldownMinutes(next).catch(() => {});
   }
 
   // --- Service handlers ---
   function onServiceEnabled(id: string, e: Event) {
-    setServiceEnabled(id, (e.target as HTMLInputElement).checked);
+    setServiceEnabled(id, (e.target as HTMLInputElement).checked).catch(() => {});
   }
 
   function onMoveService(id: string, delta: number) {
-    moveService(id, delta);
+    moveService(id, delta).catch(() => {});
   }
 
   function onDisplayContent(id: string, key: string, e: Event) {
-    setDisplayContent(id, key, (e.target as HTMLInputElement).checked);
+    setDisplayContent(id, key, (e.target as HTMLInputElement).checked).catch(() => {});
   }
 
   function displayIsEnabled(cfg: ServiceConfig, key: string): boolean {
@@ -148,7 +228,6 @@
       widgetMsg = `${e}`;
     }
   }
-
 </script>
 
 <div class="settings-root">
@@ -160,11 +239,11 @@
         <input class="cred-input" type="text" placeholder="Mac 地址 http://100.x.x.x:8787" bind:value={relayUrl} />
         <input class="cred-input" type="password" placeholder={$config.relay?.secret ? '密钥 secret（已保存，可留空）' : '密钥 secret'} bind:value={relaySecret} />
         <div class="cred-actions">
-          <button class="cred-save" disabled={relaySaving} onclick={onSaveRelay}>
+          <button type="button" class="cred-save" disabled={relaySaving} onclick={onSaveRelay}>
             {relaySaving ? '连接中…' : '保存并连接'}
           </button>
           {#if relayMsg}
-            <span class="cred-msg" style="color: {relayOk ? '#34C759' : '#FF6B6B'};">{relayMsg}</span>
+            <span class="cred-msg" style="color: {relayOk ? '#3FB950' : '#F85149'};">{relayMsg}</span>
           {/if}
         </div>
         <span class="hint">手机只使用中转模式，直接显示 Mac 算好的用量；密钥已保存后，改地址时可留空。</span>
@@ -175,8 +254,8 @@
       <!-- 主屏小组件 -->
       <div class="panel">
         <div class="cred-actions">
-          <button class="cred-save" onclick={() => onAddWidget('single')}>添加 2x1 小组件</button>
-          <button class="cred-save" onclick={() => onAddWidget('double')}>添加 2x2 小组件</button>
+          <button type="button" class="cred-save" onclick={() => onAddWidget('single')}>添加 2x1 小组件</button>
+          <button type="button" class="cred-save" onclick={() => onAddWidget('double')}>添加 2x2 小组件</button>
           {#if widgetMsg}
             <span class="cred-msg" style="color: rgba(255,255,255,0.7);">{widgetMsg}</span>
           {/if}
@@ -185,7 +264,22 @@
       </div>
     {/if}
 
-    <!-- Alerts panel -->
+    <!-- 智能分流展示开关 -->
+    <div class="panel">
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          checked={$config.display?.showRoutingCard ?? true}
+          onchange={onShowRoutingCard}
+        />
+        <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.96);">显示智能分流建议</span>
+      </label>
+      <span class="hint" style="display: block; margin-top: 6px;">
+        在列表顶部展示 Gemini / Claude / Codex 三池实时水位与分流建议（只读）。
+      </span>
+    </div>
+
+    <!-- Alerts panel: 5h & weekly independent threshold + rule -->
     <div class="panel">
       <div class="alerts-header">
         <label class="checkbox-row">
@@ -199,50 +293,70 @@
       </div>
 
       <div class="alerts-body" style="opacity: {$config.alerts.enabled ? 1 : 0.55};">
-        <!-- Threshold -->
-        <div class="threshold-row">
-          <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.86);">阈值</span>
-          <span class="label-semibold" style="font-size: 11px; color: rgba(255,255,255,0.9);">
-            {Math.round($config.alerts.minimumUsagePercent)}%
-          </span>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max="100"
-          step="5"
-          value={$config.alerts.minimumUsagePercent}
-          oninput={onThresholdInput}
-          disabled={!$config.alerts.enabled}
-          class="slider"
-        />
+        {#each ALERT_WINDOWS as meta (meta.kind)}
+          {@const wcfg = resolveWindowAlert($config.alerts, meta.kind)}
+          {@const rowEnabled = $config.alerts.enabled && wcfg.enabled}
+          <div class="window-alert-group" style="opacity: {rowEnabled ? 1 : 0.58};">
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={wcfg.enabled}
+                disabled={!$config.alerts.enabled}
+                onchange={(e) => onWindowAlertEnabled(meta.kind, e)}
+              />
+              <span class="alert-dot" style="background-color: {meta.dotColor};"></span>
+              <span class="label-semibold" style="font-size: 11px; color: rgba(255,255,255,0.92);">
+                {meta.title}
+              </span>
+            </label>
 
-        <!-- Rule segmented control -->
-        <div class="rule-row">
-          {#each ALL_RULES as rule}
-            <button
-              class="rule-btn"
-              class:rule-btn-active={$config.alerts.rule === rule}
-              disabled={!$config.alerts.enabled}
-              onclick={() => onRuleChange(rule)}
-            >
-              {ruleLabel(rule)}
-            </button>
-          {/each}
-        </div>
+            <div class="threshold-row">
+              <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.82);">阈值</span>
+              <span class="label-semibold tabular" style="font-size: 11px; color: rgba(255,255,255,0.9);">
+                {Math.round(wcfg.threshold)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={wcfg.threshold}
+              oninput={(e) => onWindowThresholdInput(meta.kind, e)}
+              disabled={!rowEnabled}
+              class="slider"
+            />
+
+            <div class="rule-row">
+              {#each ALL_RULES as rule}
+                <button
+                  type="button"
+                  class="rule-btn"
+                  class:rule-btn-active={wcfg.rule === rule}
+                  disabled={!rowEnabled}
+                  onclick={() => onWindowRuleChange(meta.kind, rule)}
+                >
+                  {ruleLabel(rule)}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
 
         <!-- Cooldown stepper -->
         <div class="stepper-row">
-          <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.86);">
+          <span class="label-medium tabular" style="font-size: 11px; color: rgba(255,255,255,0.86);">
             冷却 {Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60))} 分钟
           </span>
           <div class="stepper-btns">
             <button
+              type="button"
               class="stepper-btn"
               disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) <= 1}
               onclick={() => onCooldownChange(-5)}
             >−</button>
             <button
+              type="button"
               class="stepper-btn"
               disabled={!$config.alerts.enabled || Math.max(1, Math.floor($config.alerts.cooldownSeconds / 60)) >= 240}
               onclick={() => onCooldownChange(5)}
@@ -255,13 +369,14 @@
     <!-- Service list label -->
     <span class="label-semibold" style="font-size: 12px; color: rgba(255,255,255,0.92); padding: 0 2px;">渠道商</span>
 
-    <!-- Scrollable service list -->
+    <!-- Single-scroll service list (no nested overflow container) -->
     <div class="service-list">
-      {#each $config.services as cfg, index ($config.services[index]?.id ?? index)}
+      {#each $config.services as cfg, index (cfg.id)}
         {@const isEnabled = cfg.enabled}
         {@const isFirst = index === 0}
         {@const isLast = index === $config.services.length - 1}
         {@const options = displayOptions(cfg)}
+        {@const dotColor = displayAccent(cfg.accent, cfg.id)}
 
         <div class="panel service-row">
           <!-- Service header: checkbox + title + category badge + move buttons -->
@@ -274,7 +389,7 @@
               />
               <span
                 class="accent-dot"
-                style="background-color: {cfg.accent};"
+                style="background-color: {dotColor};"
               ></span>
               <span
                 class="label-semibold"
@@ -290,6 +405,7 @@
 
             <div class="move-btns">
               <button
+                type="button"
                 class="move-btn"
                 disabled={isFirst}
                 style="color: rgba(255,255,255,{isFirst ? 0.28 : 0.86});"
@@ -297,6 +413,7 @@
                 onclick={() => onMoveService(cfg.id, -1)}
               >▲</button>
               <button
+                type="button"
                 class="move-btn"
                 disabled={isLast}
                 style="color: rgba(255,255,255,{isLast ? 0.28 : 0.86});"
@@ -323,7 +440,6 @@
               </label>
             {/each}
           </div>
-
         </div>
       {/each}
     </div>
@@ -342,7 +458,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 2px 0;
+  padding: 2px 0 6px;
 }
 
 /* Panel: bg rgba(0,0,0,0.24) + 1px rgba(255,255,255,0.16) border, radius 8 */
@@ -360,8 +476,26 @@
 .alerts-body {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
   transition: opacity 0.15s;
+}
+
+.window-alert-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: opacity 0.15s;
+}
+
+.alert-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .threshold-row {
@@ -385,7 +519,7 @@
 
 .rule-btn {
   flex: 1;
-  padding: 4px 6px;
+  padding: 5px 6px;
   font-size: 10px;
   font-weight: 500;
   background: rgba(255, 255, 255, 0.06);
@@ -442,14 +576,11 @@
   cursor: default;
 }
 
-/* Service list */
+/* Service list: flows naturally inside outer .body-scroll (no nested scrollbar) */
 .service-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 420px;
-  overflow-y: auto;
-  padding-right: 2px;
 }
 
 .service-header {
@@ -490,8 +621,12 @@
   cursor: pointer;
   font-size: 10px;
   font-weight: 600;
-  padding: 1px 3px;
+  padding: 2px 4px;
   line-height: 1;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .move-btn:disabled {
@@ -511,7 +646,7 @@
 .checkbox-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
 }
 
@@ -529,9 +664,13 @@
   font-weight: 500;
 }
 
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .hint {
   font-size: 10px;
-  color: rgba(255, 255, 255, 0.58);
+  color: #86868B;
 }
 
 .cred-form {
@@ -568,7 +707,7 @@
 }
 
 .cred-save {
-  padding: 5px 12px;
+  padding: 6px 12px;
   font-size: 11px;
   font-weight: 600;
   color: white;
@@ -586,5 +725,46 @@
 .cred-msg {
   font-size: 10px;
   font-weight: 500;
+}
+
+/* 移动端触控热区 >= 40px */
+:global(.is-mobile) .checkbox-row,
+:global(.is-mobile) .rule-btn,
+:global(.is-mobile) .cred-save,
+:global(.is-mobile) .cred-input {
+  min-height: 40px;
+}
+
+:global(.is-mobile) .stepper-btn,
+:global(.is-mobile) .move-btn {
+  min-width: 40px;
+  min-height: 40px;
+  font-size: 14px;
+}
+
+:global(.is-mobile) .move-btns {
+  flex-direction: row;
+  gap: 4px;
+}
+
+@media (pointer: coarse) {
+  .checkbox-row,
+  .rule-btn,
+  .cred-save,
+  .cred-input {
+    min-height: 40px;
+  }
+
+  .stepper-btn,
+  .move-btn {
+    min-width: 40px;
+    min-height: 40px;
+    font-size: 14px;
+  }
+
+  .move-btns {
+    flex-direction: row;
+    gap: 4px;
+  }
 }
 </style>

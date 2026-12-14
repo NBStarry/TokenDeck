@@ -1,16 +1,116 @@
-// Theme utilities: color thresholds, time formatting, reset countdown.
+// Theme utilities: WCAG AA dark-surface colors, routing tier tokens,
+// time formatting, reset countdown, and 5h unstarted window helpers.
 
-// barColor returns a hex color for a usage percentage.
-// >=90 → red (#F85149), >=75 → yellow (#D29922), else green (#3FB950).
+import type { RoutingTier, UsageWindow } from './types';
+
+export const THEME_COLORS = {
+  cardBg: 'rgba(28, 28, 30, 0.9)',
+  labelGray: '#D8D8DA',
+  subGray: '#8E8E93',
+  // Brightened from #6E6E73 for WCAG AA contrast on #1C1C1E surface.
+  footGray: '#86868B',
+  green: '#3FB950',
+  blue: '#58A6FF',
+  amber: '#D29922',
+  orange: '#FF9F0A',
+  red: '#F85149',
+  gemini: '#669DF6',
+  agyClaude: '#E88B6B',
+  openRouter: '#B388FF',
+  phanRouter: '#9B8CFF',
+  deepseek: '#6CA0FF',
+  codex: '#10A37F',
+} as const;
+
+// Upgrade dark-surface accents that fail WCAG AA contrast on #1C1C1E.
+const ACCENT_CONTRAST_MAP: Record<string, string> = {
+  '#A78BFA': THEME_COLORS.openRouter,
+  '#7C5CFC': THEME_COLORS.phanRouter,
+  '#4D6BFE': THEME_COLORS.deepseek,
+};
+
+const DEFAULT_ID_ACCENTS: Record<string, string> = {
+  'antigravity-gemini': THEME_COLORS.gemini,
+  'antigravity-claude': THEME_COLORS.agyClaude,
+  openrouter: THEME_COLORS.openRouter,
+  phanrouter: THEME_COLORS.phanRouter,
+  deepseek: THEME_COLORS.deepseek,
+};
+
+export function displayAccent(accent: string | null | undefined, serviceId?: string): string {
+  const normalized = (accent ?? '').trim().toUpperCase();
+  if (normalized && ACCENT_CONTRAST_MAP[normalized]) {
+    return ACCENT_CONTRAST_MAP[normalized];
+  }
+  if (serviceId && DEFAULT_ID_ACCENTS[serviceId]) {
+    if (!normalized || normalized === '#8E8E93') {
+      return DEFAULT_ID_ACCENTS[serviceId];
+    }
+  }
+  return accent && accent.trim() ? accent : THEME_COLORS.subGray;
+}
+
+// barColor returns a hex color for a usage percentage (used %).
+// >=90 → red (#F85149), >=75 → amber (#D29922), else green (#3FB950).
 export function barColor(pct: number): string {
-  if (pct >= 90) return '#F85149';
-  if (pct >= 75) return '#D29922';
-  return '#3FB950';
+  if (pct >= 90) return THEME_COLORS.red;
+  if (pct >= 75) return THEME_COLORS.amber;
+  return THEME_COLORS.green;
+}
+
+export function tierColor(tier: RoutingTier | string | null | undefined): string {
+  switch (tier) {
+    case 'SURPLUS':
+      return THEME_COLORS.green;
+    case 'NORMAL':
+      return THEME_COLORS.blue;
+    case 'THROTTLED':
+      return THEME_COLORS.amber;
+    case 'CRITICAL':
+      return THEME_COLORS.red;
+    default:
+      return THEME_COLORS.footGray;
+  }
+}
+
+export function tierLabel(tier: RoutingTier | string | null | undefined): string {
+  switch (tier) {
+    case 'SURPLUS':
+      return '充裕';
+    case 'NORMAL':
+      return '正常';
+    case 'THROTTLED':
+      return '偏紧';
+    case 'CRITICAL':
+      return '见底';
+    default:
+      return '未知';
+  }
+}
+
+export function isFiveHourWindow(w: Pick<UsageWindow, 'label'>): boolean {
+  const label = w.label.trim();
+  return (
+    label === '5 小时' ||
+    label === '5小时' ||
+    label === '5h' ||
+    label === '5时' ||
+    label.startsWith('5 ') ||
+    label.startsWith('5小')
+  );
+}
+
+export function isWeeklyWindow(w: Pick<UsageWindow, 'label'>): boolean {
+  return w.label.includes('周');
+}
+
+// 5h unstarted state (Unified Contract #11): 5h window with pct == 0 && resetAt == null.
+export function isUnstartedFiveHourWindow(w: UsageWindow): boolean {
+  return isFiveHourWindow(w) && w.pct === 0 && (w.resetAt == null || w.resetAt === '');
 }
 
 // hm formats a Date (or ISO string) as HH:mm (24-hour, zero-padded).
-// 防御性:date 为空或非法时返回 "--:--" 而非抛错——渲染中一旦抛错会中断
-// Svelte 的 effect flush,使整个组件后续不再更新(见历史 fetchedAt 序列化 bug)。
+// Defensive: returns "--:--" when null/invalid so Svelte rendering never throws.
 export function hm(date: Date | string | null | undefined): string {
   if (date == null) return '--:--';
   const d = typeof date === 'string' ? new Date(date) : date;
@@ -20,17 +120,26 @@ export function hm(date: Date | string | null | undefined): string {
   return `${h}:${m}`;
 }
 
-// resetCountdown formats the time remaining until an ISO date string (or Date) as
-// "重置 Xh Ym 后" when at least 1 hour remains, or "重置 Ym 后" for under 1 hour.
+// resetCountdown formats the time remaining until an ISO date string (or Date):
+// - >=24h: "重置 X天Y小时后"
+// - 1h..24h: "重置 Xh Ym 后"
+// - <1h: "重置 Ym 后"
 // Returns an empty string if the date is in the past or falsy.
-export function resetCountdown(isoOrDate: string | Date | null | undefined): string {
+export function resetCountdown(isoOrDate: string | Date | null | undefined, nowMs = Date.now()): string {
   if (!isoOrDate) return '';
   const target = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
-  const diffMs = target.getTime() - Date.now();
+  const targetMs = target.getTime();
+  if (!Number.isFinite(targetMs)) return '';
+  const diffMs = targetMs - nowMs;
   if (diffMs <= 0) return '';
   const totalMinutes = Math.floor(diffMs / 60_000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return `重置 ${days}天${remHours}小时后`;
+  }
   if (hours >= 1) {
     return `重置 ${hours}h ${minutes}m 后`;
   }

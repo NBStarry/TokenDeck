@@ -5,7 +5,13 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { AppConfig, ServiceSnapshot, UsageAlertRule } from '$lib/types';
+import type {
+  AlertWindowKind,
+  AppConfig,
+  RoutingSnapshot,
+  ServiceSnapshot,
+  UsageAlertRule,
+} from '$lib/types';
 
 // ---- Getters ----
 
@@ -15,6 +21,17 @@ export function getSnapshots(): Promise<ServiceSnapshot[]> {
 
 export function getConfig(): Promise<AppConfig> {
   return invoke('get_config');
+}
+
+// commands.rs get_routing() -> Option<RoutingSnapshot>
+// Gracefully returns null if backend doesn't expose get_routing or errors.
+export async function getRouting(): Promise<RoutingSnapshot | null> {
+  try {
+    const data = await invoke<RoutingSnapshot | null>('get_routing');
+    return data ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // ---- Actions ----
@@ -38,6 +55,16 @@ export function setDisplayContent(id: string, item: string, enabled: boolean): P
   return invoke('set_display_content', { id, item, enabled });
 }
 
+// commands.rs set_show_routing_card(enabled)
+export function setShowRoutingCard(enabled: boolean): Promise<void> {
+  return invoke('set_show_routing_card', { enabled });
+}
+
+// commands.rs set_routing_card_collapsed(collapsed)
+export function setRoutingCardCollapsed(collapsed: boolean): Promise<void> {
+  return invoke('set_routing_card_collapsed', { collapsed });
+}
+
 // commands.rs set_alerts_enabled(enabled)
 export function setAlertsEnabled(enabled: boolean): Promise<void> {
   return invoke('set_alerts_enabled', { enabled });
@@ -51,6 +78,21 @@ export function setAlertThreshold(percent: number): Promise<void> {
 // commands.rs set_alert_rule(rule)
 export function setAlertRule(rule: UsageAlertRule): Promise<void> {
   return invoke('set_alert_rule', { rule });
+}
+
+// commands.rs set_window_alert_enabled(window, enabled)
+export function setWindowAlertEnabled(window: AlertWindowKind, enabled: boolean): Promise<void> {
+  return invoke('set_window_alert_enabled', { window, enabled });
+}
+
+// commands.rs set_window_alert_threshold(window, percent)
+export function setWindowAlertThreshold(window: AlertWindowKind, percent: number): Promise<void> {
+  return invoke('set_window_alert_threshold', { window, percent });
+}
+
+// commands.rs set_window_alert_rule(window, rule)
+export function setWindowAlertRule(window: AlertWindowKind, rule: UsageAlertRule): Promise<void> {
+  return invoke('set_window_alert_rule', { window, rule });
 }
 
 // commands.rs set_alert_cooldown_minutes(minutes)

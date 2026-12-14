@@ -24,8 +24,17 @@ use state::AppState;
 // 后台刷新定时器睡眠下限(秒),对齐 Swift 的 60s 地板。
 const MIN_REFRESH_SECONDS: u64 = 60;
 
-// Android: 由 MainActivity.onCreate 调用,把 Activity 传进来初始化 ndk_context
-// (Tauri 不用 ndk-glue,不会自动初始化;不初始化则 commands 里的 JNI 取 context 会 panic)。
+// Android: 安全初始化并读取 ndk_context(支持重试、防重复初始化 panic、失败清理 JNI 异常)。
+#[cfg(target_os = "android")]
+static ANDROID_CONTEXT_INIT_LOCK: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_context_safe() -> Option<ndk_context::AndroidContext> {
+    std::panic::catch_unwind(ndk_context::android_context).ok()
+}
+
+// Android: 由 MainActivity.onCreate 调用,把 Activity/Application Context 交给 ndk_context
+// (Tauri 不用 ndk-glue,不会自动初始化;不安全初始化则 commands/widget 的 JNI 调用会 panic)。
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_app_usagedashboard_MainActivity_nativeInit<'local>(
@@ -33,23 +42,43 @@ pub extern "system" fn Java_app_usagedashboard_MainActivity_nativeInit<'local>(
     _this: jni::objects::JObject<'local>,
     context: jni::objects::JObject<'local>,
 ) {
-    use std::sync::Once;
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        let vm = match env.get_java_vm() {
-            Ok(v) => v,
-            Err(_) => return,
-        };
-        let global = match env.new_global_ref(&context) {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let vm_ptr = vm.get_java_vm_pointer() as *mut core::ffi::c_void;
-        let ctx_ptr = global.as_raw() as *mut core::ffi::c_void;
-        // 泄漏全局引用,保持 context 进程级存活(ndk_context 只存裸指针)。
-        std::mem::forget(global);
-        unsafe { ndk_context::initialize_android_context(vm_ptr, ctx_ptr) };
-    });
+    if context.is_null() {
+        return;
+    }
+    let Ok(mut initialized) = ANDROID_CONTEXT_INIT_LOCK.lock() else {
+        return;
+    };
+    if *initialized {
+        return;
+    }
+    // 若 Tauri/wry 已经初始化过 ndk_context,直接标记就绪,避免二次 initialize panic。
+    if android_context_safe().is_some() {
+        *initialized = true;
+        return;
+    }
+    let vm = match env.get_java_vm() {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return;
+        }
+    };
+    let global = match env.new_global_ref(&context) {
+        Ok(g) => g,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return;
+        }
+    };
+    let vm_ptr = vm.get_java_vm_pointer() as *mut core::ffi::c_void;
+    let ctx_ptr = global.as_raw() as *mut core::ffi::c_void;
+    if vm_ptr.is_null() || ctx_ptr.is_null() {
+        return;
+    }
+    // 泄漏全局引用,保持 context 进程级存活(ndk_context 只存裸指针)。
+    std::mem::forget(global);
+    unsafe { ndk_context::initialize_android_context(vm_ptr, ctx_ptr) };
+    *initialized = true;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -82,14 +111,20 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshots,
+            commands::get_routing,
             commands::get_config,
             commands::refresh_now,
+            commands::set_show_routing_card,
+            commands::set_routing_card_collapsed,
             commands::set_service_enabled,
             commands::move_service,
             commands::set_display_content,
             commands::set_alerts_enabled,
             commands::set_alert_threshold,
             commands::set_alert_rule,
+            commands::set_window_alert_enabled,
+            commands::set_window_alert_threshold,
+            commands::set_window_alert_rule,
             commands::set_alert_cooldown_minutes,
             commands::set_relay_config,
             commands::request_pin_widget,
@@ -103,7 +138,7 @@ pub fn run() {
             // 移动端:把 config/cache/凭证 落到 app 可写沙盒(app_config_dir)。
             // 否则 dirs::config_dir() 指向只读路径,写凭证/存配置报 EROFS。
             // run() 早期那次 config 加载发生在注入之前(读只读路径拿默认值),
-            // 这里注入后重新加载,确保读到上次持久化的配置并让后续写入落到可写处。
+            // 这里注入后重新加载,确保读到上次持久化的配置与离线中转快照。
             #[cfg(mobile)]
             {
                 if let Ok(dir) = app.path().app_config_dir() {
@@ -113,6 +148,7 @@ pub fn run() {
                     let state = app.state::<AppState>();
                     *state.config.lock().unwrap() = cfg;
                     state.rebuild_states();
+                    state.hydrate_relay_cache();
                 }
             }
 

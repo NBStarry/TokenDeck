@@ -12,8 +12,10 @@ final class UsageStore: ObservableObject {
     @Published private(set) var activeAlertCount = 0
     @Published private(set) var activeAlertSummary: String?
     @Published private(set) var highestActiveSeverity: AlertSeverity?
+    @Published private(set) var routingSnapshot: QuotaRoutingSnapshot?
 
     private var timer: Timer?
+    private(set) var refreshTimerResetCount = 0
     private var lastAlertAtByKey: [String: Date] = [:]
     // service id → (告警 key → 严重度)
     private var activeAlertsByService: [String: [String: AlertSeverity]] = [:]
@@ -23,7 +25,18 @@ final class UsageStore: ObservableObject {
     @Published private(set) var accountNotice: String?
     private var currentCredentials: CredentialStore.CodexCreds?
     private var identityTimer: Timer?
+    private var antigravityWatchTimer: Timer?
     private let dependencies: UsageDependencies
+    private let usesDefaultDependencies: Bool
+    private let antigravitySnapshotURL: URL?
+    private let routingStatusURL: URL?
+    private let asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)?
+    private let codexAuthFingerprintProvider: (() -> FileFingerprint)?
+    private let now: @Sendable () -> Date
+    private var lastCodexAuthFingerprint: FileFingerprint?
+    private var lastAntigravityFingerprint: FileFingerprint?
+    private var lastNetworkRefreshAt: Date?
+    private var previousRoutingState: QuotaRouter.PreviousState?
     private var generations: [String: UUID] = [:]
     private var refreshAgain = false
     @Published private(set) var isSwitchingAccount = false
@@ -44,6 +57,11 @@ final class UsageStore: ObservableObject {
         dependencies.savedCredentials(id)?.canLoginToCLI != true
     }
 
+    /// 判断给定 serviceID 是否是本机已存且非当前的 Codex 账号（供分流卡一键切号按钮判断）。
+    func canSwitchAccount(_ serviceID: String) -> Bool {
+        serviceID != currentAccountID && config.codexAccounts.contains(where: { $0.id == serviceID })
+    }
+
     @discardableResult
     func switchCLIAccount(_ id: String) -> Bool {
         guard !isSwitchingAccount, config.codexAccounts.contains(where: { $0.id == id }) else { return false }
@@ -60,25 +78,71 @@ final class UsageStore: ObservableObject {
             synchronizeCurrentAccount()
             guard currentAccountID == id else { throw CodexAccountSwitcher.SwitchError.changed }
             accountNotice = "已切换。请新开或重新打开 Codex CLI 会话使用该账号。"
+            recomputeRouting(persist: true)
             Task { await refresh() }
             return true
         } catch {
             synchronizeCurrentAccount()
+            recomputeRouting(persist: true)
             accountError = error.localizedDescription
             return false
         }
     }
 
-    init(config: AppConfig, dependencies: UsageDependencies = UsageDependencies()) {
+    init(
+        config: AppConfig,
+        dependencies: UsageDependencies? = nil,
+        antigravitySnapshotURL: URL? = nil,
+        routingStatusURL: URL? = nil,
+        asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)? = nil,
+        codexAuthFingerprint: (() -> FileFingerprint)? = nil,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let hasCustomDependencies = (dependencies != nil)
+
         self.config = config
-        self.dependencies = dependencies
+        self.dependencies = dependencies ?? UsageDependencies()
+        self.usesDefaultDependencies = !hasCustomDependencies
+        self.antigravitySnapshotURL = antigravitySnapshotURL
+            ?? ((!hasCustomDependencies && !isRunningTests) ? AntigravityQuotaFetcher.defaultSnapshotURL : nil)
+        self.routingStatusURL = routingStatusURL
+            ?? ((!hasCustomDependencies && !isRunningTests) ? QuotaRouter.defaultStatusURL : nil)
+        self.asyncSavedCredentials = asyncSavedCredentials
+            ?? (!hasCustomDependencies ? { @Sendable id in
+                await Task.detached(priority: .userInitiated) {
+                    CredentialStore.savedCodexCredentials(id)
+                }.value
+            } : nil)
+        self.codexAuthFingerprintProvider = codexAuthFingerprint
+            ?? (!hasCustomDependencies ? { CredentialStore.codexAuthFingerprint() } : nil)
+        self.now = now
         self.states = []
+
+        // 重启恢复既有 routing-status.json 滞回基态（不覆写尚未刷新完的旧快照）。
+        if let statusURL = self.routingStatusURL,
+           let persisted = QuotaRouter.loadPersisted(from: statusURL) {
+            self.previousRoutingState = QuotaRouter.PreviousState(snapshot: persisted)
+            self.routingSnapshot = persisted
+        }
+
+        if let agURL = self.antigravitySnapshotURL {
+            self.lastAntigravityFingerprint = FileFingerprint.measure(at: agURL)
+        }
+        if let fpProvider = self.codexAuthFingerprintProvider {
+            self.lastCodexAuthFingerprint = fpProvider()
+        }
+
         synchronizeCurrentAccount()
         rebuildStates()
+        recomputeRouting(persist: false)
     }
 
     @discardableResult
     func synchronizeCurrentAccount() -> Bool {
+        if let fpProvider = codexAuthFingerprintProvider {
+            lastCodexAuthFingerprint = fpProvider()
+        }
         let next: CredentialStore.CodexCreds?
         if case .ok(let creds) = dependencies.currentCredentials() { next = creds } else { next = nil }
         guard next != currentCredentials else { return false }
@@ -88,7 +152,21 @@ final class UsageStore: ObservableObject {
         for id in [previous, currentAccountID].compactMap({ $0 }) { generations[id] = UUID() }
         rebuildStates()
         refreshActiveAlertsFromCurrentStates()
+        recomputeRouting(persist: true)
         return true
+    }
+
+    /// 5s 身份轮询快路径：先 stat() 校验 ~/.codex/auth.json 的 mtime/size/inode，未变化时直接跳过读盘与 JWT 解码。
+    @discardableResult
+    func pollCurrentAccountIfChanged() -> Bool {
+        if let fpProvider = codexAuthFingerprintProvider {
+            let currentFP = fpProvider()
+            if currentFP == lastCodexAuthFingerprint {
+                return false
+            }
+            lastCodexAuthFingerprint = currentFP
+        }
+        return synchronizeCurrentAccount()
     }
 
     func addCurrentAccount() {
@@ -170,6 +248,7 @@ final class UsageStore: ObservableObject {
             generations[id] = UUID()
             rebuildStates()
             refreshActiveAlertsFromCurrentStates()
+            recomputeRouting(persist: true)
             configSaveError = nil
             accountError = nil
         } catch { accountError = error.localizedDescription }
@@ -179,14 +258,40 @@ final class UsageStore: ObservableObject {
         if config.alerts.enabled { dependencies.requestNotificationAuthorization() }
         Task { await refresh() }
         scheduleTimer()
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+
+        let idTimer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.synchronizeCurrentAccount() else { return }
+                guard let self, self.pollCurrentAccountIfChanged() else { return }
                 await self.refresh()
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        identityTimer = timer
+        idTimer.tolerance = 1.0
+        RunLoop.main.add(idTimer, forMode: .common)
+        identityTimer = idTimer
+
+        // 轻量 30s stat() 监听 quota-snapshots.json mtime 变化，零网络秒刷本地 Antigravity 与 SSOT。
+        let agTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkAntigravitySnapshotChange()
+            }
+        }
+        agTimer.tolerance = 5.0
+        RunLoop.main.add(agTimer, forMode: .common)
+        antigravityWatchTimer = agTimer
+    }
+
+    func setShowRoutingCard(_ show: Bool) {
+        guard config.display.showRoutingCard != show else { return }
+        var next = config
+        next.display.showRoutingCard = show
+        applyConfig(next)
+    }
+
+    func setRoutingCardCollapsed(_ collapsed: Bool) {
+        guard config.routingCardCollapsed != collapsed else { return }
+        var next = config
+        next.routingCardCollapsed = collapsed
+        applyConfig(next)
     }
 
     func setServiceEnabled(_ id: String, enabled: Bool) {
@@ -283,6 +388,12 @@ final class UsageStore: ObservableObject {
         applyConfig(next)
     }
 
+    func setRefreshSeconds(_ seconds: Int) {
+        var next = config
+        next.refreshSeconds = max(60, seconds)
+        applyConfig(next)
+    }
+
     private func scheduleTimer() {
         timer?.invalidate()
         let interval = TimeInterval(max(60, config.refreshSeconds))
@@ -290,18 +401,23 @@ final class UsageStore: ObservableObject {
             guard let self else { return }
             Task { @MainActor in await self.refresh() }
         }
+        t.tolerance = min(30, interval * 0.1)
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        refreshTimerResetCount += 1
     }
 
     @discardableResult
     private func applyConfig(_ next: AppConfig) -> Bool {
         do {
             try dependencies.saveConfig(next)
+            let refreshIntervalChanged = config.refreshSeconds != next.refreshSeconds
             config = next
             rebuildStates()
             refreshActiveAlertsFromCurrentStates()
-            if timer != nil { scheduleTimer() }
+            if timer != nil && refreshIntervalChanged {
+                scheduleTimer()
+            }
             configSaveError = nil
             return true
         } catch {
@@ -376,13 +492,24 @@ final class UsageStore: ObservableObject {
                 Task { await refresh() }
             }
         }
-        let credentials = runtime.config.fetcher == .codexWham
-            ? (id == currentAccountID ? currentCredentials : dependencies.savedCredentials(id)) : nil
-        let outcome = await dependencies.fetch(runtime.config, credentials)
+        let credentials: CredentialStore.CodexCreds?
+        if runtime.config.fetcher == .codexWham {
+            if id == currentAccountID {
+                credentials = currentCredentials
+            } else if let bgLoader = asyncSavedCredentials {
+                credentials = await bgLoader(id)
+            } else {
+                credentials = dependencies.savedCredentials(id)
+            }
+        } else {
+            credentials = nil
+        }
+        let outcome = await executeFetch(config: runtime.config, credentials: credentials)
         if synchronizeCurrentAccount() { refreshAgain = true }
         guard generations[id] == generation else { return }
         apply(outcome, to: id)
-        lastUpdated = Date()
+        lastUpdated = now()
+        recomputeRouting(persist: true)
     }
 
     @discardableResult
@@ -404,6 +531,64 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    /// 弹窗打开时的轻量刷新：
+    /// - 总是零网络秒刷本地 Antigravity 快照并更新路由状态；
+    /// - 在 20s 冷却期内且无错误/无切号时跳过网络全刷。
+    func refreshOnPopoverOpen(accountChanged: Bool = false, cooldownSeconds: TimeInterval = 20) async {
+        refreshLocalAntigravity(force: true)
+        if shouldPerformNetworkRefreshOnPopoverOpen(accountChanged: accountChanged, cooldownSeconds: cooldownSeconds) {
+            await refresh()
+        }
+    }
+
+    func shouldPerformNetworkRefreshOnPopoverOpen(accountChanged: Bool, cooldownSeconds: TimeInterval = 20) -> Bool {
+        if accountChanged { return true }
+        guard let lastNetworkRefreshAt else { return true }
+        if now().timeIntervalSince(lastNetworkRefreshAt) >= cooldownSeconds { return true }
+        return states.contains { rt in
+            guard rt.config.fetcher != .antigravityLocal else { return false }
+            switch rt.status {
+            case .error, .loading:
+                return true
+            case .stale(_, _, let err):
+                return err != "加载中…"
+            case .ok:
+                return false
+            }
+        }
+    }
+
+    /// 轻量 stat() 检查 quota-snapshots.json mtime 变化；仅变化时重刷本地 Antigravity 与 SSOT。
+    @discardableResult
+    func checkAntigravitySnapshotChange() -> Bool {
+        guard let url = antigravitySnapshotURL else { return false }
+        let fp = FileFingerprint.measure(at: url)
+        guard fp != lastAntigravityFingerprint else { return false }
+        lastAntigravityFingerprint = fp
+        refreshLocalAntigravity(force: true)
+        return true
+    }
+
+    /// 零网络秒刷本地 Antigravity 卡片并重算 SSOT。
+    func refreshLocalAntigravity(force: Bool = false) {
+        guard let url = antigravitySnapshotURL else { return }
+        let fp = FileFingerprint.measure(at: url)
+        if !force && fp == lastAntigravityFingerprint { return }
+        lastAntigravityFingerprint = fp
+
+        let clock = now
+        var touchedCard = false
+        for rt in states where rt.config.fetcher == .antigravityLocal {
+            let outcome = AntigravityQuotaFetcher(serviceID: rt.id, snapshotURL: url, now: clock).fetchSync()
+            apply(outcome, to: rt.id)
+            touchedCard = true
+        }
+        if touchedCard {
+            lastUpdated = now()
+        }
+        recomputeRouting(persist: true)
+    }
+
     func refresh() async {
         synchronizeCurrentAccount()
         guard !isRefreshing, refreshingServiceIDs.isEmpty else { refreshAgain = true; return }
@@ -412,17 +597,43 @@ final class UsageStore: ObservableObject {
         repeat {
             refreshAgain = false
             let fetch = dependencies.fetch
-            let jobs = states.map { rt in
-                let credentials = rt.config.fetcher == .codexWham
-                    ? (rt.id == currentAccountID ? currentCredentials : dependencies.savedCredentials(rt.id)) : nil
-                return (rt.config, credentials, generations[rt.id]!)
+            let bgLoader = asyncSavedCredentials
+            let agURL = antigravitySnapshotURL
+            let useDirectAG = usesDefaultDependencies
+            let clock = now
+
+            let jobs = states.map { rt -> (ServiceConfig, CredentialStore.CodexCreds?, Bool, UUID) in
+                if rt.config.fetcher == .codexWham {
+                    if rt.id == currentAccountID {
+                        return (rt.config, currentCredentials, false, generations[rt.id]!)
+                    }
+                    if bgLoader != nil {
+                        return (rt.config, nil, true, generations[rt.id]!)
+                    }
+                    return (rt.config, dependencies.savedCredentials(rt.id), false, generations[rt.id]!)
+                }
+                return (rt.config, nil, false, generations[rt.id]!)
             }
             refreshingServiceIDs = Set(jobs.map { $0.0.id })
             await withTaskGroup(of: (String, UUID, FetchOutcome).self) { group in
                 var iterator = jobs.makeIterator()
                 func enqueue() {
-                    guard let (cfg, creds, generation) = iterator.next() else { return }
-                    group.addTask { (cfg.id, generation, await fetch(cfg, creds)) }
+                    guard let (cfg, preloadedCreds, needsBgCreds, generation) = iterator.next() else { return }
+                    group.addTask {
+                        let creds: CredentialStore.CodexCreds?
+                        if needsBgCreds, let bgLoader {
+                            creds = await bgLoader(cfg.id)
+                        } else {
+                            creds = preloadedCreds
+                        }
+                        let outcome: FetchOutcome
+                        if cfg.fetcher == .antigravityLocal, let agURL, useDirectAG {
+                            outcome = await AntigravityQuotaFetcher(serviceID: cfg.id, snapshotURL: agURL, now: clock).fetch()
+                        } else {
+                            outcome = await fetch(cfg, creds)
+                        }
+                        return (cfg.id, generation, outcome)
+                    }
                 }
                 for _ in 0..<min(4, jobs.count) { enqueue() }
                 for await (id, generation, outcome) in group {
@@ -432,17 +643,44 @@ final class UsageStore: ObservableObject {
                     enqueue()
                 }
             }
-            lastUpdated = Date()
+            if let agURL {
+                lastAntigravityFingerprint = FileFingerprint.measure(at: agURL)
+            }
+            let finishedAt = now()
+            lastUpdated = finishedAt
+            lastNetworkRefreshAt = finishedAt
+            recomputeRouting(persist: true)
         } while refreshAgain
+    }
+
+    private func executeFetch(config: ServiceConfig, credentials: CredentialStore.CodexCreds?) async -> FetchOutcome {
+        if config.fetcher == .antigravityLocal, let agURL = antigravitySnapshotURL, usesDefaultDependencies {
+            return await AntigravityQuotaFetcher(serviceID: config.id, snapshotURL: agURL, now: now).fetch()
+        }
+        return await dependencies.fetch(config, credentials)
     }
 
     private func apply(_ outcome: FetchOutcome, to id: String) {
         guard let idx = states.firstIndex(where: { $0.id == id }) else { return }
         switch outcome {
         case .success(let usage):
-            dependencies.writeCache(usage, id)
-            states[idx].status = .ok(usage, fetchedAt: Date())
-            updateAlerts(for: states[idx].config, usage: usage, sendNotifications: true)
+            if let staleMsg = usage.staleMessage {
+                dependencies.writeCache(usage, id)
+                states[idx].status = .stale(usage, cachedAt: usage.observedAt, error: staleMsg)
+                updateAlerts(for: states[idx].config, usage: usage,
+                             observedAt: usage.observedAt, isStale: true, sendNotifications: false)
+            } else {
+                dependencies.writeCache(usage, id)
+                let timestamp = usage.observedAt ?? now()
+                states[idx].status = .ok(usage, fetchedAt: timestamp)
+                if usage.neutralNotice == nil {
+                    updateAlerts(for: states[idx].config, usage: usage,
+                                 observedAt: usage.observedAt ?? timestamp, isStale: false, sendNotifications: true)
+                } else {
+                    activeAlertsByService[id] = [:]
+                    publishActiveAlerts()
+                }
+            }
         case .failure(let msg):
             if let cached = dependencies.readCache(id) {
                 states[idx].status = .stale(cached.usage, cachedAt: cached.ts, error: msg)
@@ -453,7 +691,91 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    private func updateAlerts(for service: ServiceConfig, usage: Usage, sendNotifications: Bool) {
+    /// 重算三池路由 SSOT 快照，并按需原子落盘到 ~/.cache/usage-dashboard/routing-status.json。
+    /// 即使 UI 隐藏 Antigravity 卡片，仍直接只读 quota-snapshots.json 计算 SSOT。
+    func recomputeRouting(persist: Bool = true) {
+        let currentNow = now()
+        let agInput = resolveAntigravityInput(now: currentNow)
+        let codexInputs = QuotaRouter.extractCodexInputs(from: states, now: currentNow)
+
+        let snapshot = QuotaRouter.evaluate(
+            antigravity: agInput,
+            codexAccounts: codexInputs,
+            currentAccountID: currentAccountID,
+            previous: previousRoutingState,
+            now: currentNow
+        )
+
+        // 启动初期尚未有任何可用数据时，保留磁盘恢复的既有快照与滞回基态，不覆写为全 UNKNOWN。
+        if !persist && !snapshot.hasAnyAvailablePool && routingSnapshot != nil {
+            return
+        }
+
+        if snapshot.hasAnyAvailablePool {
+            previousRoutingState = QuotaRouter.PreviousState(snapshot: snapshot)
+        }
+        routingSnapshot = snapshot
+
+        if persist, let url = routingStatusURL {
+            try? QuotaRouter.persist(snapshot, to: url)
+        }
+    }
+
+    private func resolveAntigravityInput(now: Date) -> QuotaRouter.AntigravityInput? {
+        // 优先直接只读本地 quota-snapshots.json：即使 UI 隐藏了 Antigravity 卡，SSOT 依然完整准确。
+        if let url = antigravitySnapshotURL,
+           case .loaded(let local) = AntigravityQuotaFetcher.loadSnapshot(from: url, now: now) {
+            return QuotaRouter.AntigravityInput(snapshot: local)
+        }
+
+        // 测试/模拟模式下（未注入本地文件 URL），从当前运行态提取 antigravity-gemini / antigravity-claude。
+        var geminiPool: AntigravityPoolSnapshot?
+        var claudePool: AntigravityPoolSnapshot?
+        var observedAt: Date?
+        var anyStale = false
+
+        for rt in states where rt.config.fetcher == .antigravityLocal {
+            guard let groupKey = AntigravityQuotaFetcher.groupKey(for: rt.id) else { continue }
+            let usage: Usage
+            switch rt.status {
+            case .ok(let u, let at):
+                usage = u
+                observedAt = observedAt ?? u.observedAt ?? at
+            case .stale(let u, let at, _):
+                usage = u
+                observedAt = observedAt ?? u.observedAt ?? at
+                anyStale = true
+            case .loading, .error:
+                continue
+            }
+            guard !usage.windows.isEmpty else { continue }
+            var fh: AntigravityPoolBucket?
+            var wk: AntigravityPoolBucket?
+            for w in usage.windows where w.pct.isFinite {
+                let rem = QuotaRouter.clamp(((100.0 - w.pct) * 10.0).rounded() / 10.0, lo: 0.0, hi: 100.0)
+                let bucket = AntigravityPoolBucket(remainingPercent: rem, resetAt: w.resetAt)
+                if w.kind == .fiveHour { fh = bucket } else { wk = bucket }
+            }
+            let pool = AntigravityPoolSnapshot(groupKey: groupKey, fiveHour: fh, weekly: wk)
+            if groupKey == "gemini" { geminiPool = pool } else { claudePool = pool }
+        }
+
+        guard geminiPool != nil || claudePool != nil else { return nil }
+        return QuotaRouter.AntigravityInput(
+            observedAt: observedAt,
+            isStale: anyStale,
+            gemini: geminiPool,
+            claude: claudePool
+        )
+    }
+
+    private func updateAlerts(
+        for service: ServiceConfig,
+        usage: Usage,
+        observedAt: Date?,
+        isStale: Bool,
+        sendNotifications: Bool
+    ) {
         let alerts = config.alerts
         guard alerts.enabled, service.category == .subscription,
               service.fetcher != .codexWham || service.id == currentAccountID else {
@@ -468,27 +790,32 @@ final class UsageStore: ObservableObject {
             return
         }
 
-        let now = Date()
+        let currentNow = now()
         var active: [String: AlertSeverity] = [:]
         for window in usage.windows {
+            if window.isUnstartedFiveHour { continue }
+            if AlertNotifier.isWindowExpired(window, observedAt: observedAt, isStale: isStale, now: currentNow) {
+                continue
+            }
+
             // 每个窗口用各自独立的阈值 / 规则 / 开关。
             let wcfg = alerts.config(for: window.kind)
             guard wcfg.enabled else { continue }
-            let usagePct = min(100, max(0, window.pct))
+            let usagePct = min(100, max(0, window.pct.isFinite ? window.pct : 0))
             guard usagePct >= wcfg.threshold else { continue }
 
-            let elapsedPct = elapsedWindowPercent(for: window, now: now)
+            let elapsedPct = elapsedWindowPercent(for: window, now: currentNow)
             guard alertRuleMatches(wcfg.rule, usagePct: usagePct, elapsedPct: elapsedPct,
                                    paceMultiplier: wcfg.paceMultiplier) else { continue }
 
-            let key = alertKey(serviceID: service.id, window: window, rule: wcfg.rule)
+            let key = AlertNotifier.alertKey(serviceID: service.id, window: window, rule: wcfg.rule)
             active[key] = AlertSeverity.forWindow(window.kind)
             guard sendNotifications else { continue }
             if let last = lastAlertAtByKey[key],
-               now.timeIntervalSince(last) < TimeInterval(max(60, alerts.cooldownSeconds)) {
+               currentNow.timeIntervalSince(last) < TimeInterval(max(60, alerts.cooldownSeconds)) {
                 continue
             }
-            lastAlertAtByKey[key] = now
+            lastAlertAtByKey[key] = currentNow
             dependencies.notify("\(service.title) 用量提醒", alertBody(service: service, window: window,
                                                usagePct: usagePct, elapsedPct: elapsedPct,
                                                windowConfig: wcfg))
@@ -504,8 +831,12 @@ final class UsageStore: ObservableObject {
         }
         for rt in states {
             switch rt.status {
-            case .ok(let usage, _), .stale(let usage, _, _):
-                updateAlerts(for: rt.config, usage: usage, sendNotifications: false)
+            case .ok(let usage, let fetchedAt):
+                updateAlerts(for: rt.config, usage: usage,
+                             observedAt: usage.observedAt ?? fetchedAt, isStale: false, sendNotifications: false)
+            case .stale(let usage, let cachedAt, _):
+                updateAlerts(for: rt.config, usage: usage,
+                             observedAt: usage.observedAt ?? cachedAt, isStale: true, sendNotifications: false)
             case .loading, .error:
                 activeAlertsByService[rt.id] = [:]
             }
@@ -543,11 +874,6 @@ final class UsageStore: ObservableObject {
         let remaining = resetAt.timeIntervalSince(now)
         let elapsed = duration - remaining
         return min(100, max(0, elapsed / duration * 100))
-    }
-
-    private func alertKey(serviceID: String, window: UsageWindow, rule: UsageAlertRule) -> String {
-        let resetEpoch = Int(window.resetAt?.timeIntervalSince1970 ?? 0)
-        return "\(serviceID):\(window.label):\(resetEpoch):\(rule.rawValue)"
     }
 
     private func alertBody(service: ServiceConfig, window: UsageWindow, usagePct: Double,

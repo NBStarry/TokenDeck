@@ -88,6 +88,10 @@ struct BalanceCardBody: View {
             .buttonStyle(.plain)
 
             if expanded {
+                let visibleRows = info.groupedModels.count + info.groupedModels
+                    .filter { openVendors.contains($0.vendor) }
+                    .reduce(0) { $0 + $1.models.count }
+                let clampedHeight = min(260, max(24, CGFloat(visibleRows) * 20 + 6))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(info.groupedModels, id: \.vendor) { group in
@@ -111,7 +115,7 @@ struct BalanceCardBody: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.trailing, 4)
                 }
-                .frame(height: 260)
+                .frame(minHeight: clampedHeight, idealHeight: clampedHeight, maxHeight: 260)
             }
         }
     }

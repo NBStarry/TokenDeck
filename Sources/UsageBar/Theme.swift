@@ -18,9 +18,9 @@ extension Color {
 enum Theme {
     // 进度条阈值色:<75 绿 / 75–90 琥珀 / ≥90 红。
     static func barColor(_ pct: Double) -> Color {
-        if pct >= 90 { return Color(hex: "#F85149") }
-        if pct >= 75 { return Color(hex: "#D29922") }
-        return Color(hex: "#3FB950")
+        if pct >= 90 { return red }
+        if pct >= 75 { return amber }
+        return green
     }
 
     // 告警严重度色:critical(5h)=红,warning(周)=橙。
@@ -31,12 +31,55 @@ enum Theme {
         }
     }
 
+    // 分流池水位语义色（矢量圆点与状态词，不用 Emoji）。
+    static func tierColor(_ tier: QuotaTier) -> Color {
+        switch tier {
+        case .surplus:   return green
+        case .normal:    return blue
+        case .throttled: return amber
+        case .critical:  return red
+        case .unknown:   return Color(hex: "#58585E")
+        }
+    }
+
+    // 暗色卡片表面 (#1C1C1E) 下的 WCAG AA 达标品牌色映射，兼容旧 config.json 遗留暗色 hex。
+    static func accessibleAccent(hex: String, serviceID: String? = nil, fetcher: FetcherKind? = nil) -> Color {
+        let normalizedHex = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normalizedID = serviceID?.lowercased()
+        if normalizedID == "antigravity-gemini" { return gemini }
+        if normalizedID == "antigravity-claude" { return agyClaude }
+        if fetcher == .openRouter || normalizedID == "openrouter" || normalizedHex == "#A78BFA" || normalizedHex == "#6467F2" || normalizedHex == "#7F56D9" {
+            return openRouter
+        }
+        if normalizedID == "phanrouter" || normalizedHex == "#7C5CFC" {
+            return phanRouter
+        }
+        if fetcher == .deepseek || normalizedID == "deepseek" || normalizedHex == "#4D6BFE" {
+            return deepseek
+        }
+        return Color(hex: hex)
+    }
+
+    static func accessibleAccent(for config: ServiceConfig) -> Color {
+        accessibleAccent(hex: config.accent, serviceID: config.id, fetcher: config.fetcher)
+    }
+
     static let cardBg = Color(.sRGB, red: 28/255, green: 28/255, blue: 30/255, opacity: 0.9)
     static let labelGray = Color(hex: "#D8D8DA")
     static let subGray = Color(hex: "#8E8E93")
-    static let footGray = Color(hex: "#6E6E73")
-    static let red = Color(hex: "#F85149")
+    static let footGray = Color(hex: "#86868B")
+    static let green = Color(hex: "#3FB950")
+    static let blue = Color(hex: "#58A6FF")
     static let amber = Color(hex: "#D29922")
+    static let red = Color(hex: "#F85149")
+
+    // WCAG AA 达标品牌色（#1C1C1E 暗色表面）
+    static let openRouter = Color(hex: "#B388FF")
+    static let phanRouter = Color(hex: "#9B8CFF")
+    static let deepseek = Color(hex: "#6CA0FF")
+    static let gemini = Color(hex: "#669DF6")
+    static let agyClaude = Color(hex: "#E88B6B")
+    static let codex = Color(hex: "#10A37F")
 }
 
 // 时间格式辅助。
@@ -48,10 +91,15 @@ enum TimeFmt {
         return f.string(from: date)
     }
 
-    // "重置 Xh Ym 后" / "重置 Ym 后"。
-    static func resetCountdown(_ date: Date?) -> String? {
+    // "重置 X天Y小时后" (>=24h) / "重置 Xh Ym 后" / "重置 Ym 后"。
+    static func resetCountdown(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
-        let secs = max(0, Int(date.timeIntervalSinceNow))
+        let secs = max(0, Int(date.timeIntervalSince(now)))
+        if secs >= 24 * 3600 {
+            let days = secs / 86400
+            let hours = (secs % 86400) / 3600
+            return "重置 \(days)天\(hours)小时后"
+        }
         let h = secs / 3600, m = (secs % 3600) / 60
         return h > 0 ? "重置 \(h)h \(m)m 后" : "重置 \(m)m 后"
     }

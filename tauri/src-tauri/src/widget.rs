@@ -1,19 +1,25 @@
 // 把当前用量快照写成 widget.json,供原生 App Widget(Kotlin)读取渲染。
 // 仅移动端调用。写入 home_dir()/widget.json(= Kotlin 端 context.dataDir/widget.json)。
-// 输出结构化数据(窗口型给 windows 的 label/pct,余额型给 balance),让小组件画进度条;
+// 输出结构化数据(窗口型给 windows 的 label/pct,余额型给 balance,自动透传 antigravity-* 与精简 routing),
 // 每个小组件实例绑定一个服务 id,单卡片展示。时间用 epoch 毫秒,由 Kotlin 本地化。
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use crate::paths::home_dir;
+use crate::models::RoutingSnapshot;
+use crate::paths::{atomic_write, home_dir};
 use crate::state::{ServiceSnapshot, ServiceStatus};
 
 #[cfg(target_os = "android")]
 fn notify_android_widgets() {
     use jni::objects::{JObject, JValue};
 
-    let ctx = ndk_context::android_context();
+    let Some(ctx) = crate::android_context_safe() else {
+        return;
+    };
+    if ctx.vm().is_null() || ctx.context().is_null() {
+        return;
+    }
     let vm = match unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } {
         Ok(vm) => vm,
         Err(_) => return,
@@ -30,7 +36,10 @@ fn notify_android_widgets() {
     ] {
         let action = match env.new_string("app.usagedashboard.WIDGET_RENDER") {
             Ok(action) => action,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = env.exception_clear();
+                continue;
+            }
         };
         let action_obj = JObject::from(action);
         let intent = match env.new_object(
@@ -39,12 +48,18 @@ fn notify_android_widgets() {
             &[JValue::Object(&action_obj)],
         ) {
             Ok(intent) => intent,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = env.exception_clear();
+                continue;
+            }
         };
 
         let class_name = match env.new_string(provider) {
             Ok(class_name) => class_name,
-            Err(_) => continue,
+            Err(_) => {
+                let _ = env.exception_clear();
+                continue;
+            }
         };
         let class_name_obj = JObject::from(class_name);
         if env
@@ -56,15 +71,21 @@ fn notify_android_widgets() {
             )
             .is_err()
         {
+            let _ = env.exception_clear();
             continue;
         }
 
-        let _ = env.call_method(
-            &context,
-            "sendBroadcast",
-            "(Landroid/content/Intent;)V",
-            &[JValue::Object(&intent)],
-        );
+        if env
+            .call_method(
+                &context,
+                "sendBroadcast",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
     }
 }
 
@@ -122,12 +143,39 @@ fn service_json(s: &ServiceSnapshot) -> Value {
     v
 }
 
-pub fn write_snapshot(snapshots: &[ServiceSnapshot], last_updated: Option<DateTime<Utc>>) {
+// 构建精简 widget.json 文档:透传全部服务(含 antigravity-gemini / antigravity-claude / openRouter),
+// 并附带可选精简 routing(仅 headline + tiers)。
+pub fn build_widget_doc(
+    snapshots: &[ServiceSnapshot],
+    last_updated: Option<DateTime<Utc>>,
+    routing: Option<&RoutingSnapshot>,
+) -> Value {
     let updated_ms = last_updated.map(|t| t.timestamp_millis()).unwrap_or(0);
     let services: Vec<Value> = snapshots.iter().map(service_json).collect();
-    let doc = json!({ "updatedAtMs": updated_ms, "services": services });
+    let mut doc = json!({ "updatedAtMs": updated_ms, "services": services });
+    if let Some(r) = routing {
+        doc["routing"] = json!({
+            "headline": r.routing.headline,
+            "generatedAt": r.generated_at,
+            "tiers": {
+                "gemini": r.pools.gemini.tier,
+                "claude": r.pools.claude.tier,
+                "codex": r.pools.codex.tier,
+            }
+        });
+    }
+    doc
+}
+
+#[cfg_attr(not(mobile), allow(dead_code))]
+pub fn write_snapshot(
+    snapshots: &[ServiceSnapshot],
+    last_updated: Option<DateTime<Utc>>,
+    routing: Option<&RoutingSnapshot>,
+) {
+    let doc = build_widget_doc(snapshots, last_updated, routing);
     if let Some(home) = home_dir() {
-        if std::fs::write(home.join("widget.json"), doc.to_string()).is_ok() {
+        if atomic_write(&home.join("widget.json"), doc.to_string().as_bytes(), true).is_ok() {
             #[cfg(target_os = "android")]
             notify_android_widgets();
         }
@@ -137,16 +185,36 @@ pub fn write_snapshot(snapshots: &[ServiceSnapshot], last_updated: Option<DateTi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
+
     #[test]
-    fn mac_payload_preserves_providers_credits_and_current_identity() {
-        let payload: crate::state::RelayPayload = serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
-        let services: Vec<Value> = payload.services.iter().map(service_json).collect();
+    fn mac_payload_preserves_providers_credits_antigravity_and_routing() {
+        let payload: crate::state::RelayPayload =
+            serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
+        let doc = build_widget_doc(&payload.services, None, payload.routing.as_ref());
+        let services = doc["services"].as_array().unwrap();
         assert_eq!(services[0]["isCurrentAccount"], true);
         assert_eq!(services[0]["windows"][0]["label"], "周");
         assert_eq!(services[0]["resetCredits"]["availableCount"], 2);
         assert_eq!(services[1]["stale"], true);
         assert_eq!(services[2]["apiInfo"]["balances"][0]["total"], 0.0);
         assert_eq!(services[3]["apiInfo"]["models"].as_array().unwrap().len(), 2);
+
+        // 验证透传 openRouter / antigravity-gemini / antigravity-claude 与精简 routing
+        assert!(services
+            .iter()
+            .any(|s| s["id"] == "openrouter" && s["apiInfo"]["openRouter"]["used"] == 12.5));
+        assert!(services
+            .iter()
+            .any(|s| s["id"] == "antigravity-gemini" && s["title"] == "Gemini"));
+        assert!(services
+            .iter()
+            .any(|s| s["id"] == "antigravity-claude" && s["title"] == "AGY Claude"));
+        assert_eq!(doc["routing"]["tiers"]["gemini"], "NORMAL");
+        assert_eq!(doc["routing"]["tiers"]["claude"], "SURPLUS");
+        assert_eq!(doc["routing"]["tiers"]["codex"], "THROTTLED");
+        assert!(doc["routing"]["headline"].as_str().unwrap().len() > 0);
+
         let state = crate::state::AppState::new(crate::models::AppConfig::default());
         state.apply_relay(payload.services);
         state.mark_relay_stale();
@@ -154,5 +222,20 @@ mod tests {
         let stale = service_json(&retained.as_ref().unwrap()[2]);
         assert_eq!(stale["stale"], true);
         assert_eq!(stale["apiInfo"]["balances"][1]["currency"], "USD");
+    }
+
+    #[test]
+    #[serial]
+    fn write_snapshot_writes_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
+        let payload: crate::state::RelayPayload =
+            serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
+        write_snapshot(&payload.services, Some(Utc::now()), payload.routing.as_ref());
+        let raw = std::fs::read_to_string(dir.path().join("widget.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert!(parsed["updatedAtMs"].as_i64().unwrap() > 0);
+        assert!(parsed["routing"]["headline"].is_string());
+        std::env::remove_var("USAGE_DASHBOARD_HOME");
     }
 }

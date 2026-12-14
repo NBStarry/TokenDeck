@@ -404,6 +404,9 @@ pub async fn fetch_relay(
     if status == 401 {
         return Err("中转密钥无效,请重新扫码".to_string());
     }
+    if (300..400).contains(&status) {
+        return Err(format!("中转地址发生重定向 (HTTP {}),已拒绝发送密钥", status));
+    }
     if !(200..300).contains(&status) {
         return Err(format!("中转返回 HTTP {}", status));
     }

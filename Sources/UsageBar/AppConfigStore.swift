@@ -1,7 +1,8 @@
 import Foundation
+import Darwin
 
 // 读取 / 落地 config.json。位置:~/.config/usage-bar/config.json。
-// 文件不存在时写入默认配置,方便用户后续编辑。
+// 仅在文件不存在时写入默认配置；文件损坏时先留存 .bak 备份而不静默覆盖。
 enum AppConfigStore {
     static var configURL: URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -10,30 +11,84 @@ enum AppConfigStore {
     }
 
     static func load() -> AppConfig {
-        let url = configURL
-        if let data = try? Data(contentsOf: url),
-           let cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
-            return cfg
+        load(configURL: configURL, antigravitySnapshotURL: AntigravityQuotaFetcher.defaultSnapshotURL)
+    }
+
+    static func load(
+        configURL: URL,
+        antigravitySnapshotURL: URL = AntigravityQuotaFetcher.defaultSnapshotURL
+    ) -> AppConfig {
+        let fm = FileManager.default
+        let antigravityExists = fm.fileExists(atPath: antigravitySnapshotURL.path)
+
+        if fm.fileExists(atPath: configURL.path) {
+            if let data = try? Data(contentsOf: configURL),
+               var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+                ensureBuiltInAntigravityServices(&cfg, defaultEnabled: antigravityExists)
+                return cfg
+            }
+            // 配置存在但损坏：保留 .bak 备份，绝不静默覆盖原文件。
+            backupCorruptedConfig(at: configURL)
+            var fallback = AppConfig.default
+            ensureBuiltInAntigravityServices(&fallback, defaultEnabled: antigravityExists)
+            return fallback
         }
-        // 不存在或解析失败:写默认配置并返回。
-        let def = AppConfig.default
-        writeDefaultIfNeeded(def)
+
+        // 文件确实不存在：写入默认配置并返回。
+        var def = AppConfig.default
+        ensureBuiltInAntigravityServices(&def, defaultEnabled: antigravityExists)
+        try? save(def, to: configURL)
         return def
     }
 
     static func save(_ cfg: AppConfig) throws {
-        let url = configURL
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try save(cfg, to: configURL)
+    }
+
+    static func save(_ cfg: AppConfig, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         let data = try enc.encode(cfg)
-        try data.write(to: url, options: .atomic)
+        try writeAtomicPrivate(data, to: url)
     }
 
-    private static func writeDefaultIfNeeded(_ cfg: AppConfig) {
-        let url = configURL
-        guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        try? save(cfg)
+    static func ensureBuiltInAntigravityServices(_ cfg: inout AppConfig, defaultEnabled: Bool) {
+        let existingIDs = Set(cfg.services.map(\.id))
+        for candidate in AppConfig.antigravityDefaultServices(enabled: defaultEnabled)
+        where !existingIDs.contains(candidate.id) {
+            cfg.services.append(candidate)
+        }
+    }
+
+    static func backupURL(for url: URL) -> URL {
+        url.appendingPathExtension("bak")
+    }
+
+    private static func backupCorruptedConfig(at url: URL) {
+        let bak = backupURL(for: url)
+        if let raw = try? Data(contentsOf: url) {
+            try? writeAtomicPrivate(raw, to: bak)
+        } else {
+            let fm = FileManager.default
+            try? fm.removeItem(at: bak)
+            try? fm.copyItem(at: url, to: bak)
+        }
+    }
+
+    private static func writeAtomicPrivate(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fm.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        if Darwin.rename(tmp.path, url.path) != 0 {
+            let err = errno
+            try? fm.removeItem(at: tmp)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
     }
 }

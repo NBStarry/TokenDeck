@@ -146,10 +146,18 @@ enum CredentialStore {
         case incomplete           // 字段不全
     }
 
-    static func codexCreds() -> CodexCredResult {
-        let path = FileManager.default.homeDirectoryForCurrentUser
+    static var codexAuthURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/auth.json")
-        return codexCreds(at: path)
+    }
+
+    /// 轻量 stat() 指纹快路径：供 5s identityTimer 判断 auth.json 是否变动，避免每 5s 解码 JWT。
+    static func codexAuthFingerprint(at url: URL = codexAuthURL) -> FileFingerprint {
+        FileFingerprint.measure(at: url)
+    }
+
+    static func codexCreds() -> CodexCredResult {
+        return codexCreds(at: codexAuthURL)
     }
 
     static func codexCreds(at selectedURL: URL) -> CodexCredResult {

@@ -1,7 +1,8 @@
 import Foundation
 import CryptoKit
+import Darwin
 
-struct RelaySettings: Codable {
+struct RelaySettings: Codable, Equatable {
     var port: Int
     var secret: String
 }
@@ -13,14 +14,17 @@ enum RelayConfigStore {
     }
 
     static func loadOrCreate() -> RelaySettings {
-        let url = fileURL
+        loadOrCreate(at: fileURL)
+    }
+
+    static func loadOrCreate(at url: URL) -> RelaySettings {
         if let data = try? Data(contentsOf: url),
            let s = try? JSONDecoder().decode(RelaySettings.self, from: data) {
             return s
         }
         let secret = randomSecret()
         let s = RelaySettings(port: 8787, secret: secret)
-        write(s)
+        write(s, to: url)
         return s
     }
 
@@ -33,15 +37,19 @@ enum RelayConfigStore {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    private static func write(_ s: RelaySettings) {
-        let url = fileURL
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
-        if let data = try? enc.encode(s) {
-            try? data.write(to: url)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: url.path)
+    static func write(_ s: RelaySettings, to url: URL = fileURL) {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted]
+        guard let data = try? enc.encode(s) else { return }
+        let tmp = dir.appendingPathComponent(".relay-\(UUID().uuidString).tmp")
+        guard fm.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            return
+        }
+        if Darwin.rename(tmp.path, url.path) != 0 {
+            try? fm.removeItem(at: tmp)
         }
     }
 }

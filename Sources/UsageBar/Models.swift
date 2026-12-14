@@ -1,4 +1,28 @@
 import Foundation
+import Darwin
+
+/// 轻量文件指纹（单次 stat() 系统调用，避免轮询期读盘或解码）。
+struct FileFingerprint: Equatable, Sendable {
+    let exists: Bool
+    let mtimeSec: Int
+    let mtimeNsec: Int
+    let size: Int64
+    let inode: UInt64
+
+    static func measure(at url: URL) -> FileFingerprint {
+        var st = Darwin.stat()
+        guard stat(url.path, &st) == 0 else {
+            return FileFingerprint(exists: false, mtimeSec: 0, mtimeNsec: 0, size: 0, inode: 0)
+        }
+        return FileFingerprint(
+            exists: true,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: st.st_size,
+            inode: st.st_ino
+        )
+    }
+}
 
 // 用量窗口的稳定种类标识(逻辑判断用,不依赖显示文案)。
 enum WindowKind: String, Codable, CaseIterable, Identifiable {
@@ -66,6 +90,11 @@ struct UsageWindow: Identifiable {
         self.resetAt = resetAt
         self.kind = kind ?? WindowKind.infer(fromLabel: label)
     }
+
+    /// 5 小时窗口尚未启动计时（已用 0% 且无重置时间）。
+    var isUnstartedFiveHour: Bool {
+        kind == .fiveHour && pct == 0 && resetAt == nil
+    }
 }
 
 // 模型广场里的一个模型(用于按来源/厂商分类展示)。
@@ -104,20 +133,33 @@ struct ResetCredits: Codable {
     let credits: [ResetCredit]?
 }
 
-// 一个服务的归一化用量。windows 用于用量窗口型(Claude/Codex),balance 用于余额型(PhanRouter)。
+// 一个服务的归一化用量。windows 用于用量窗口型(Claude/Codex/Antigravity),balance 用于余额型(PhanRouter)。
 struct Usage {
     let plan: String?
     let windows: [UsageWindow]
     let balance: BalanceInfo?
     let resetCredits: ResetCredits?
     let apiInfo: APIInfo?
+    let observedAt: Date?
+    let staleMessage: String?
+    let neutralNotice: String?
 
-    init(plan: String? = nil, windows: [UsageWindow] = [], balance: BalanceInfo? = nil, resetCredits: ResetCredits? = nil, apiInfo: APIInfo? = nil) {
+    init(plan: String? = nil,
+         windows: [UsageWindow] = [],
+         balance: BalanceInfo? = nil,
+         resetCredits: ResetCredits? = nil,
+         apiInfo: APIInfo? = nil,
+         observedAt: Date? = nil,
+         staleMessage: String? = nil,
+         neutralNotice: String? = nil) {
         self.plan = plan
         self.windows = windows
         self.balance = balance
         self.resetCredits = resetCredits
         self.apiInfo = apiInfo
+        self.observedAt = observedAt
+        self.staleMessage = staleMessage
+        self.neutralNotice = neutralNotice
     }
 }
 
@@ -154,6 +196,7 @@ enum BillingCategory: String, Codable, CaseIterable, Identifiable {
 enum FetcherKind: String, Codable {
     case claudeOAuth
     case codexWham
+    case antigravityLocal
     case newAPI
     case deepseek
     case yicloud
@@ -462,8 +505,10 @@ struct ServiceConfig: Codable, Identifiable {
 
     private static func defaultCategory(for id: String) -> BillingCategory {
         switch id {
-        case "claude", "codex": return .subscription
-        default: return .apiUsage
+        case "claude", "codex", "antigravity-gemini", "antigravity-claude":
+            return .subscription
+        default:
+            return .apiUsage
         }
     }
 
@@ -471,9 +516,30 @@ struct ServiceConfig: Codable, Identifiable {
         switch id {
         case "claude": return .claudeOAuth
         case "codex": return .codexWham
+        case "antigravity-gemini", "antigravity-claude": return .antigravityLocal
         default:
             return category == .apiUsage ? .newAPI : .unsupported
         }
+    }
+}
+
+// 全局展示开关（向后兼容默认值）。
+struct AppDisplayConfig: Codable, Equatable {
+    var showRoutingCard: Bool
+
+    static let `default` = AppDisplayConfig()
+
+    init(showRoutingCard: Bool = true) {
+        self.showRoutingCard = showRoutingCard
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case showRoutingCard
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showRoutingCard = try c.decodeIfPresent(Bool.self, forKey: .showRoutingCard) ?? true
     }
 }
 
@@ -484,13 +550,23 @@ struct AppConfig: Codable {
     var services: [ServiceConfig]
     var codexAccounts: [CodexAccount] = []
     var cardOrder: [String] = []
+    var display: AppDisplayConfig = .default
+    var routingCardCollapsed: Bool = false
 
-    enum CodingKeys: String, CodingKey { case refreshSeconds, alerts, services, codexAccounts, cardOrder }
+    enum CodingKeys: String, CodingKey {
+        case refreshSeconds, alerts, services, codexAccounts, cardOrder, display, routingCardCollapsed
+    }
 
-    init(refreshSeconds: Int, alerts: UsageAlertConfig = .default, services: [ServiceConfig]) {
+    init(refreshSeconds: Int,
+         alerts: UsageAlertConfig = .default,
+         services: [ServiceConfig],
+         display: AppDisplayConfig = .default,
+         routingCardCollapsed: Bool = false) {
         self.refreshSeconds = refreshSeconds
         self.alerts = alerts
         self.services = services
+        self.display = display
+        self.routingCardCollapsed = routingCardCollapsed
     }
 
     init(from decoder: Decoder) throws {
@@ -501,6 +577,29 @@ struct AppConfig: Codable {
         alerts = try c.decodeIfPresent(UsageAlertConfig.self, forKey: .alerts) ?? .default
         services = try c.decodeIfPresent([ServiceConfig].self, forKey: .services)
             ?? AppConfig.default.services
+        display = try c.decodeIfPresent(AppDisplayConfig.self, forKey: .display) ?? .default
+        routingCardCollapsed = try c.decodeIfPresent(Bool.self, forKey: .routingCardCollapsed) ?? false
+    }
+
+    static func antigravityDefaultServices(enabled: Bool) -> [ServiceConfig] {
+        [
+            ServiceConfig(
+                id: "antigravity-gemini",
+                title: "Gemini",
+                accent: "#669DF6",
+                enabled: enabled,
+                category: .subscription,
+                fetcher: .antigravityLocal
+            ),
+            ServiceConfig(
+                id: "antigravity-claude",
+                title: "AGY Claude",
+                accent: "#E88B6B",
+                enabled: enabled,
+                category: .subscription,
+                fetcher: .antigravityLocal
+            ),
+        ]
     }
 
     static let `default` = AppConfig(

@@ -51,6 +51,30 @@ struct ProviderAPICardBody: View {
                     Text("余额展示已关闭").foregroundColor(Theme.subGray)
                 }
             }
+            if let quotas = info.quotas, !quotas.isEmpty {
+                if display.balance || display.used {
+                    ForEach(quotas) { quota in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(quota.name).foregroundColor(Theme.labelGray)
+                                Spacer()
+                                if display.balance {
+                                    Text("余 \(quota.remaining.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))")
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(accent)
+                                }
+                            }
+                            if display.used {
+                                Text("已用 \(quota.used.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))) / 共 \(quota.total.formatted(.number.notation(.compactName).precision(.fractionLength(0...1))))")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(Theme.subGray)
+                            }
+                        }
+                    }
+                } else {
+                    Text("额度已隐藏").foregroundColor(Theme.subGray)
+                }
+            }
             if let models = info.models {
                 Text("密钥查询正常").foregroundColor(accent)
                 Text("暂不提供额度查询").foregroundColor(Theme.subGray)
@@ -68,11 +92,14 @@ struct ProviderAPICardBody: View {
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).foregroundColor(Theme.labelGray)
                         if expanded {
+                            let clampedHeight = min(260, max(24, CGFloat(models.count) * 19 + 4))
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 5) {
                                     ForEach(models, id: \.self) { Text($0).textSelection(.enabled) }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.frame(maxHeight: 150).foregroundColor(Theme.subGray)
+                            }
+                            .frame(minHeight: clampedHeight, idealHeight: clampedHeight, maxHeight: 260)
+                            .foregroundColor(Theme.subGray)
                         }
                     }
                 }

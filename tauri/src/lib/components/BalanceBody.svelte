@@ -71,7 +71,7 @@
       {#if display.balance}
         <div class="metric big" style="align-items: flex-start;">
           <span class="sub-gray metric-label">当前余额</span>
-          <span class="metric-value" style="font-size: 22px; font-weight: 600; color: {accent};">
+          <span class="metric-value tabular" style="font-size: 22px; font-weight: 600; color: {accent};">
             {money(info.balance)}
           </span>
         </div>
@@ -82,7 +82,7 @@
       {#if display.used}
         <div class="metric" style="align-items: {display.balance ? 'flex-end' : 'flex-start'};">
           <span class="sub-gray metric-label">历史消耗</span>
-          <span class="metric-value label-gray" style="font-size: 15px; font-weight: 600;">
+          <span class="metric-value label-gray tabular" style="font-size: 15px; font-weight: 600;">
             {money(info.used)}
           </span>
         </div>
@@ -258,7 +258,20 @@
   max-width: 100%;
 }
 
+.tabular { font-variant-numeric: tabular-nums; }
 .label-gray { color: #D8D8DA; }
 .sub-gray   { color: #8E8E93; }
-.foot-gray  { color: #6E6E73; }
+.foot-gray  { color: #86868B; }
+
+:global(.is-mobile) .models-toggle,
+:global(.is-mobile) .vendor-row {
+  min-height: 40px;
+}
+
+@media (pointer: coarse) {
+  .models-toggle,
+  .vendor-row {
+    min-height: 40px;
+  }
+}
 </style>

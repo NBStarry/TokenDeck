@@ -19,19 +19,17 @@ struct ServiceCardView: View {
         _collapsed = AppStorage(wrappedValue: false, "cardCollapsed." + runtime.config.id)
     }
 
-    private var accent: Color { Color(hex: runtime.config.accent) }
+    private var accent: Color { Theme.accessibleAccent(for: runtime.config) }
     private var display: ServiceDisplayOptions { runtime.config.display }
+    private var isErrorStatus: Bool {
+        if case .error = runtime.status { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if !collapsed {
-                if runtime.isCurrentAccount {
-                    Text("当前使用")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color(hex: "#10A37F"))
-                        .padding(.bottom, 8)
-                }
                 content
             }
         }
@@ -45,9 +43,9 @@ struct ServiceCardView: View {
         )
     }
 
-    // ─── 头部:色点 + 名称 + plan 徽章 ───
+    // ─── 头部:拖柄（独立）+ 整行可点折叠区（色点 + 名称 + 当前胶囊 + 摘要/plan）+ 操作按钮区（独立防误触） ───
     private var header: some View {
-        HStack(spacing: collapsed ? 4 : 8) {
+        HStack(spacing: collapsed ? 4 : 6) {
             if let dragProvider {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 11)).foregroundColor(Theme.subGray)
@@ -56,42 +54,63 @@ struct ServiceCardView: View {
                     .help("拖动调整顺序；也可使用卡片菜单上移或下移")
                     .accessibilityLabel("拖动 " + runtime.config.title)
             }
-            Circle()
-                .fill(accent)
-                .frame(width: 9, height: 9)
-                .shadow(color: accent, radius: 3)
-            Text(runtime.config.title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(runtime.config.title)
-                .frame(minWidth: collapsed ? 45 : 0, alignment: .leading)
-            if collapsed {
-                if runtime.isCurrentAccount {
-                    Image(systemName: "checkmark.circle.fill").foregroundColor(Color(hex: "#10A37F"))
-                        .accessibilityLabel("当前使用")
-                }
-                Text(Self.summary(runtime.status, display: display))
-                    .font(.system(size: 10))
-                    .foregroundColor(Theme.labelGray)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .layoutPriority(1)
-                    .help(Self.summary(runtime.status, display: display))
-                if let warning = warning {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.amber)
-                        .help(warning).accessibilityLabel(warning)
-                }
-            }
-            Spacer(minLength: 0)
-            if !collapsed, display.plan, let plan = currentPlan {
-                Text(plan)
-                    .font(.system(size: 10, weight: .semibold))
+
+            HStack(spacing: collapsed ? 5 : 7) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 9, height: 9)
+                    .shadow(color: accent.opacity(0.65), radius: 3)
+                Text(runtime.config.title)
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.black))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(runtime.config.title)
+                    .frame(minWidth: collapsed ? 45 : 0, alignment: .leading)
+                if runtime.isCurrentAccount {
+                    currentAccountPill
+                }
+                if collapsed {
+                    Text(Self.summary(runtime.status, display: display))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundColor(isErrorStatus ? Theme.red : Theme.labelGray)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .layoutPriority(1)
+                        .help(Self.summary(runtime.status, display: display))
+                    if let warning = warning {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundColor(isErrorStatus ? Theme.red : Theme.amber)
+                            .help(warning)
+                            .accessibilityLabel(warning)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !collapsed, display.plan, let plan = currentPlan {
+                    Text(plan)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.94))
+                        .lineLimit(1)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(0.10))
+                                .overlay(
+                                    Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                )
+                        )
+                        .fixedSize()
+                }
             }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    collapsed.toggle()
+                }
+            }
+
             if let onRefresh {
                 Button(action: onRefresh) {
                     if refreshing { ProgressView().controlSize(.mini) }
@@ -100,13 +119,19 @@ struct ServiceCardView: View {
                 .buttonStyle(.plain)
                 .foregroundColor(Theme.subGray)
                 .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
                 .disabled(!refreshEnabled || refreshing)
                 .help("刷新此渠道")
                 .accessibilityLabel("刷新 " + runtime.config.title)
             }
-            Button { collapsed.toggle() } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    collapsed.toggle()
+                }
+            } label: {
                 Image(systemName: collapsed ? "chevron.down" : "chevron.up")
                     .font(.system(size: 12)).frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundColor(Theme.subGray)
@@ -116,6 +141,21 @@ struct ServiceCardView: View {
             .fixedSize()
         }
         .padding(.bottom, collapsed ? 0 : 12)
+    }
+
+    private var currentAccountPill: some View {
+        Text("当前")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundColor(Theme.green)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule()
+                    .fill(Theme.green.opacity(0.16))
+                    .overlay(Capsule().stroke(Theme.green.opacity(0.35), lineWidth: 0.75))
+            )
+            .fixedSize()
+            .accessibilityLabel("当前使用")
     }
 
     private var warning: String? {
@@ -164,8 +204,23 @@ struct ServiceCardView: View {
         if let balance = usage.balance {
             return display.balance ? "余" + balance.currency + money(balance.balance) : "余额已隐藏"
         }
+        if usage.neutralNotice != nil && usage.windows.isEmpty {
+            return "未检测到快照"
+        }
         let windows = usage.windows.filter { $0.kind == .fiveHour ? display.fiveHour : display.weekly }
-        return windows.isEmpty ? "无可展示内容" : windows.map { $0.label + " " + number(min(100, max(0, $0.pct))) + "%" }.joined(separator: " / ")
+        if windows.isEmpty {
+            if let credits = usage.resetCredits {
+                return "重置券 \(credits.availableCount)次"
+            }
+            return "无可展示内容"
+        }
+        return windows.map { w in
+            if w.isUnstartedFiveHour {
+                return "5时 未启"
+            }
+            let safePct = w.pct.isFinite ? min(100, max(0, w.pct)) : 0
+            return w.label + " " + number(safePct) + "%"
+        }.joined(separator: " / ")
     }
 
     @ViewBuilder
@@ -207,25 +262,41 @@ struct ServiceCardView: View {
         }
     }
 
-    // 按数据形态选择渲染:余额型(PhanRouter)或用量窗口型(Claude/GPT)。
+    // 按数据形态选择渲染:余额型(PhanRouter)、中性提示(Antigravity 缺快照)或用量窗口型(Claude/Codex/Gemini)。
     @ViewBuilder
     private func usageBody(_ usage: Usage) -> some View {
         if let info = usage.apiInfo {
             ProviderAPICardBody(info: info, display: display, accent: accent)
         } else if let b = usage.balance {
             BalanceCardBody(info: b, accent: accent, display: display)
+        } else if let notice = usage.neutralNotice, usage.windows.isEmpty {
+            Text(notice)
+                .font(.system(size: 11))
+                .foregroundColor(Theme.subGray)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(2)
         } else {
-            windows(usage.windows)
+            let visible = usage.windows.filter { windowIsVisible($0) }
+            let hasCreditsSection = usage.resetCredits != nil || runtime.config.fetcher == .codexWham
+            if !visible.isEmpty {
+                windows(visible)
+            } else if !hasCreditsSection {
+                Text("无可展示内容")
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.subGray)
+            }
             if let credits = usage.resetCredits {
-                resetCreditsBody(credits)
+                resetCreditsBody(credits, topPadding: visible.isEmpty ? 0 : 12)
             } else if runtime.config.fetcher == .codexWham {
                 Text("重置机会暂不可用，请稍后刷新")
-                    .font(.system(size: 10)).foregroundColor(Theme.subGray).padding(.top, 12)
+                    .font(.system(size: 10))
+                    .foregroundColor(Theme.subGray)
+                    .padding(.top, visible.isEmpty ? 0 : 12)
             }
         }
     }
 
-    private func resetCreditsBody(_ info: ResetCredits) -> some View {
+    private func resetCreditsBody(_ info: ResetCredits, topPadding: CGFloat = 12) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("额度重置机会 · 剩余 \(info.availableCount) 次")
                 .font(.system(size: 11, weight: .semibold))
@@ -249,30 +320,39 @@ struct ServiceCardView: View {
         .font(.system(size: 10))
         .foregroundColor(Theme.subGray)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 12)
+        .padding(.top, topPadding)
     }
 
-    private func windows(_ ws: [UsageWindow]) -> some View {
-        let visible = ws.filter { windowIsVisible($0) }
-        return VStack(alignment: .leading, spacing: 11) {
-            if visible.isEmpty {
-                Text("无可展示内容")
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.subGray)
-            }
+    private func windows(_ visible: [UsageWindow]) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
             ForEach(visible) { w in
-                let pct = min(100, max(0, w.pct))
+                let safePct = w.pct.isFinite ? w.pct : 0
+                let pct = min(100, max(0, safePct))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(w.label).font(.system(size: 11)).foregroundColor(Theme.labelGray)
                         Spacer()
-                        Text("\(Int(pct.rounded()))%")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Theme.barColor(pct))
+                        if w.isUnstartedFiveHour {
+                            Text("未启动")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(Theme.subGray)
+                        } else {
+                            Text("\(Int(pct.rounded()))%")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundColor(Theme.barColor(pct))
+                        }
                     }
-                    ProgressBarView(pct: pct)
-                    if display.resetCountdown, let reset = TimeFmt.resetCountdown(w.resetAt) {
-                        Text(reset).font(.system(size: 10)).foregroundColor(Theme.subGray)
+                    ProgressBarView(pct: pct, unstarted: w.isUnstartedFiveHour)
+                    if display.resetCountdown {
+                        if w.isUnstartedFiveHour {
+                            Text("首次请求后启动 5 小时计时窗口")
+                                .font(.system(size: 10))
+                                .foregroundColor(Theme.subGray)
+                        } else if let reset = TimeFmt.resetCountdown(w.resetAt) {
+                            Text(reset)
+                                .font(.system(size: 10).monospacedDigit())
+                                .foregroundColor(Theme.subGray)
+                        }
                     }
                 }
             }
@@ -286,6 +366,12 @@ struct ServiceCardView: View {
         }
     }
 
+    static func hasVisibleSubscriptionBody(usage: Usage, display: ServiceDisplayOptions, fetcher: FetcherKind) -> Bool {
+        if usage.neutralNotice != nil && usage.windows.isEmpty { return true }
+        let hasWindow = usage.windows.contains { $0.kind == .fiveHour ? display.fiveHour : display.weekly }
+        return hasWindow || usage.resetCredits != nil || fetcher == .codexWham
+    }
+
     private func footerOK(_ fetchedAt: Date) -> some View {
         HStack {
             Spacer()
@@ -296,9 +382,12 @@ struct ServiceCardView: View {
     }
 
     private func footerStale(_ cachedAt: Date?) -> some View {
-        HStack {
+        let prefix = runtime.config.fetcher == .antigravityLocal
+            ? "⚠ 本地快照较旧"
+            : "⚠ 刷新失败,显示上次结果"
+        return HStack {
             Spacer()
-            Text("⚠ 刷新失败,显示上次结果" + (TimeFmt.hm(cachedAt).map { " · \($0)" } ?? ""))
+            Text(prefix + (TimeFmt.hm(cachedAt).map { " · \($0)" } ?? ""))
                 .font(.system(size: 10)).foregroundColor(Theme.amber)
                 .multilineTextAlignment(.trailing)
         }

@@ -3,16 +3,19 @@
 
   interface Props {
     pct: number;
+    unstarted?: boolean;
   }
-  let { pct }: Props = $props();
+  let { pct, unstarted = false }: Props = $props();
 
   const clamped = $derived(Math.min(100, Math.max(0, pct)));
   const fill = $derived(barColor(clamped));
 </script>
 
-<!-- 7px tall progress bar; track rgba(255,255,255,0.12); fill = barColor(pct); corner radius 4 -->
-<div class="track">
-  <div class="fill" style="width: {clamped}%; background-color: {fill};"></div>
+<!-- 7px tall progress bar; unstarted uses dashed low-saturation track -->
+<div class="track" class:unstarted>
+  {#if !unstarted}
+    <div class="fill" style="width: {clamped}%; background-color: {fill};"></div>
+  {/if}
 </div>
 
 <style>
@@ -23,6 +26,11 @@
   background: rgba(255, 255, 255, 0.12);
   border-radius: 4px;
   overflow: hidden;
+}
+
+.track.unstarted {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px dashed rgba(255, 255, 255, 0.24);
 }
 
 .fill {
