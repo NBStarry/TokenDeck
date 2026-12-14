@@ -29,6 +29,7 @@ enum Theme {
         case .deepseek: return deepseek
         case .openRouter: return openRouter
         case .yicloud: return Color(hex: "#8B5CF6")
+        case .yichuan: return Color(hex: "#0EA5E9")
         case .newAPI: return isPhanRouter ? phanRouter : Color(hex: fallback)
         case .unsupported: return Color(hex: fallback)
         }

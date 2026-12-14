@@ -62,6 +62,7 @@ struct ProviderAPIFetcher: UsageFetcher {
         switch kind {
         case .deepseek: url = "https://api.deepseek.com/user/balance"
         case .yicloud: url = "https://token-api.yicloud.com/v1/models"
+        case .yichuan: url = "https://api.nxtpath.online/v1/models"
         case .openRouter: url = "https://openrouter.ai/api/v1/key"
         default: return .failure("不支持的 API 渠道")
         }
@@ -102,7 +103,7 @@ struct ProviderAPIFetcher: UsageFetcher {
             }
             return .success(Usage(apiInfo: APIInfo(balances: balances, isAvailable: available, models: nil)))
         }
-        guard kind == .yicloud, let rows = obj["data"] as? [[String: Any]] else {
+        guard kind == .yicloud || kind == .yichuan, let rows = obj["data"] as? [[String: Any]] else {
             return .failure("未解析到授权模型列表")
         }
         var models: [String] = []
@@ -157,9 +158,10 @@ enum ProviderAPIImport {
         let definitions: [(String, String, String, FetcherKind)] = [
             ("deepseek", "DeepSeek", "#4D6BFE", .deepseek),
             ("yicloud", "易云 TokenFactory", "#8B5CF6", .yicloud),
+            ("yichuan", "Yichuan", "#0EA5E9", .yichuan),
             ("openrouter", "OpenRouter", "#A78BFA", .openRouter)
         ]
-        guard !keys.isEmpty, keys.keys.allSatisfy({ ["deepseek", "yicloud", "openrouter"].contains($0) }),
+        guard !keys.isEmpty, keys.keys.allSatisfy({ id in definitions.contains { $0.0 == id } }),
               keys.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw NSError(domain: "APIImport", code: 1)
         }

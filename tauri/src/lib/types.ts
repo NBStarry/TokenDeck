@@ -11,6 +11,7 @@ export type FetcherKind =
   | 'newAPI'
   | 'deepseek'
   | 'yicloud'
+  | 'yichuan'
   | 'phanthyCode'
   | 'openRouter'
   | 'antigravityLocal'

@@ -424,7 +424,9 @@ pub async fn fetch_service(cfg: &ServiceConfig) -> Result<Usage, String> {
         FetcherKind::ClaudeOauth => fetch_claude().await,
         FetcherKind::CodexWham => fetch_codex().await,
         FetcherKind::NewApi => fetch_newapi(cfg).await,
-        FetcherKind::Deepseek | FetcherKind::Yicloud | FetcherKind::PhanthyCode => Err("请通过 Mac 中转查看此渠道".into()),
+        FetcherKind::Deepseek | FetcherKind::Yicloud | FetcherKind::Yichuan | FetcherKind::PhanthyCode => {
+            Err("请通过 Mac 中转查看此渠道".into())
+        }
         FetcherKind::Unsupported => Err(format!("{} 暂不支持自动取数", cfg.title)),
     }
 }

@@ -442,7 +442,7 @@ enum CredentialStore {
         AppConfigStore.addPhanthyIfNeeded(&config)
         var entries = config.codexAccounts.map { ($0.name, codexKeychainQuery($0.id)) }
         for service in config.services where service.enabled {
-            if [.deepseek, .yicloud, .openRouter].contains(service.fetcher) {
+            if [.deepseek, .yicloud, .yichuan, .openRouter].contains(service.fetcher) {
                 entries.append((service.title, apiKeyQuery(service.id)))
             } else if service.fetcher == .claudeOAuth {
                 entries.append((service.title, [kSecClass as String: kSecClassGenericPassword,
@@ -592,9 +592,11 @@ enum CredentialStore {
         return claims
     }
 
+    private static let codexKeychainService = "app.tokenusagedashboard.codex"
+
     private static func codexKeychainQuery(_ id: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "app.tokenusagedashboard.codex",
+         kSecAttrService as String: codexKeychainService,
          kSecAttrAccount as String: id]
     }
 
@@ -612,10 +614,23 @@ enum CredentialStore {
 
     static func removeCodexCredentials(_ id: String) throws {
         let query = codexKeychainQuery(id)
-        let status = KeychainBridge.isPackaged
-            ? KeychainBridge.perform("delete", query: query, interactive: true).0
+        let packaged = KeychainBridge.isPackaged
+        let status = packaged
+            ? KeychainBridge.perform("delete", query: query, interactive: false).0
             : SecItemDelete(query as CFDictionary)
-        if status != errSecItemNotFound { try checkKeychain(status) }
+        try finishCodexRemoval(id, status: status, packaged: packaged, run: KeychainBridge.runHelperProcess)
+    }
+
+    static func finishCodexRemoval(_ id: String, status: OSStatus, packaged: Bool,
+                                   run: (URL, [String], Data, TimeInterval) -> KeychainBridge.HelperRunResult?) throws {
+        if status == errSecSuccess || status == errSecItemNotFound { return }
+        // 旧副本的 ACL 可能不信任当前 helper；仅对同一服务、同一账号尝试系统工具。
+        if packaged, !id.isEmpty, !id.hasPrefix("-"), !id.utf8.contains(0),
+           let result = run(URL(fileURLWithPath: "/usr/bin/security"),
+                            ["delete-generic-password", "-s", codexKeychainService, "-a", id],
+                            Data(), KeychainBridge.nonInteractiveTimeout),
+           !result.timedOut, result.terminationStatus == 0 || result.terminationStatus == 44 { return }
+        try checkKeychain(status)
     }
 
     private static func checkKeychain(_ status: OSStatus) throws {

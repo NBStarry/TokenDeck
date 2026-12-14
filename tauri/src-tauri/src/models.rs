@@ -25,6 +25,7 @@ pub enum FetcherKind {
     NewApi,
     Deepseek,
     Yicloud,
+    Yichuan,
     PhanthyCode,
     #[serde(other)]
     Unsupported,

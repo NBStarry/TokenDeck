@@ -28,6 +28,10 @@ struct CodexAccountSettingsView: View {
                 Label(notice, systemImage: "checkmark.circle.fill")
                     .font(.system(size: 10)).foregroundColor(.green)
             }
+            if let error = importError ?? store.accountError {
+                Text(error).font(.system(size: 11)).foregroundColor(Theme.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(store.config.codexAccounts) { account in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(store.accountName(account.id)).fontWeight(.medium)
@@ -43,7 +47,7 @@ struct CodexAccountSettingsView: View {
                     }
                     HStack {
                         Button("重新登录") { CodexLoginController.shared.show(store: store, expectedID: account.id) }
-                        Button("移除") { store.removeAccount(account.id) }
+                        Button("移除") { importError = nil; store.removeAccount(account.id) }
                     }
                 }
             }
@@ -52,9 +56,6 @@ struct CodexAccountSettingsView: View {
             Text("凭证过期时，点击该账号的重新登录。移除仅删除本应用副本，当前登录账号仍会显示。")
                 .font(.system(size: 10)).foregroundColor(Theme.subGray)
                 .fixedSize(horizontal: false, vertical: true)
-            if let error = importError ?? store.accountError {
-                Text(error).font(.system(size: 11)).foregroundColor(Theme.red)
-            }
         }
         .disabled(store.isSwitchingAccount)
         .font(.system(size: 11))

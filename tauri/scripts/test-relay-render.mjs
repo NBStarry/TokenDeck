@@ -60,6 +60,16 @@ try {
   assert.match(htmlYiCloud, /暂无|暂不提供额度查询/);
   assert.match(htmlYiCloud, /Kimi-K3/);
 
+  const yichuan = byId('yichuan');
+  const htmlYichuan = render(Card, { props: { snapshot: yichuan } }).body;
+  assert.match(htmlYichuan, /Yichuan/);
+  assert.match(htmlYichuan, /#0EA5E9/i);
+  assert.match(htmlYichuan, /密钥查询正常/);
+  assert.match(htmlYichuan, /暂不提供额度查询/);
+  assert.match(htmlYichuan, /授权模型 · 2/);
+  assert.match(htmlYichuan, /model-a.*model-z/s);
+  assert.equal(cardSummary(yichuan.status, display), '暂无额度查询');
+
   // Phanthy dual quotas rendering
   assert.match(htmlPhanthy, /云桌面／服务器/);
   assert.match(htmlPhanthy, /非云端/);
@@ -384,7 +394,12 @@ try {
   assert.match(htmlDesktopSettings, /OpenRouter/);
   assert.match(htmlDesktopSettings, /Phanthy Code/);
 
-  console.log('Relay, Phanthy, CodexCredits, Pairing, Antigravity, OpenRouter, RoutingCard, and SettingsView rendering checks passed');
+  configStore.update((cfg) => ({ ...cfg, services: [yichuan.config] }));
+  const yichuanSettings = render(SettingsView).body;
+  assert.match(yichuanSettings, /Yichuan.*模型列表.*更新时间/s);
+  assert.doesNotMatch(yichuanSettings, /当前余额|历史消耗|请求次数/);
+
+  console.log('Relay, Yichuan, Phanthy, CodexCredits, Pairing, Antigravity, OpenRouter, RoutingCard, and SettingsView rendering checks passed');
 } finally {
   await server.close();
 }

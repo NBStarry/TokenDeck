@@ -117,10 +117,12 @@ final class SwitchTests: XCTestCase {
             if failSave {
                 XCTAssertTrue(harness.persisted.isEmpty)
                 XCTAssertEqual(store.states.map(\.id), ["claude", a.identity, b.identity])
+                XCTAssertEqual(store.config.services.map(\.id), ["claude", "codex"])
                 XCTAssertTrue(store.accountNotice?.contains("已切换") == true)
                 XCTAssertTrue(store.accountNotice?.contains("未保存") == true)
             } else {
                 XCTAssertEqual(store.states.map(\.id), [b.identity, "claude", a.identity])
+                XCTAssertEqual(harness.persisted.last?.services.map(\.id), ["codex", "claude"])
                 XCTAssertEqual(harness.persisted.count, 1)
             }
         }

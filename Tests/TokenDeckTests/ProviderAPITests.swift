@@ -71,16 +71,59 @@ final class ProviderAPITests: XCTestCase {
         guard case .failure = fetcher.parse(["data": [["oops": "bad"]]]) else { return XCTFail() }
     }
 
+    func testYichuanImportFetchAndRelayUseOnlyAuthorizedModels() async throws {
+        var config = AppConfig(refreshSeconds: 300, services: [])
+        var saved: [String: String] = [:]
+        try ProviderAPIImport.apply(["yichuan": " synthetic-key "], config: &config) { saved[$1] = $0 }
+        let channel = try XCTUnwrap(config.services.first)
+        XCTAssertEqual(channel.id, "yichuan")
+        XCTAssertEqual(channel.title, "Yichuan")
+        XCTAssertEqual(channel.accent, "#0EA5E9")
+        XCTAssertEqual(channel.category, .apiUsage)
+        XCTAssertEqual(channel.fetcher, .yichuan)
+        XCTAssertEqual(DisplayContent.options(for: channel), [.models, .updatedAt])
+        var fetcher = try XCTUnwrap(makeFetcher(for: channel) as? ProviderAPIFetcher)
+        fetcher.readKey = { saved[$0] }
+        fetcher.request = { url, headers in
+            XCTAssertEqual(url, "https://api.nxtpath.online/v1/models")
+            XCTAssertEqual(headers["Authorization"], "Bearer synthetic-key")
+            XCTAssertEqual(headers["Accept"], "application/json")
+            return (["data": [["id": "model-z"], ["id": "model-a"], ["id": "model-z"]]], 200)
+        }
+        guard case .success(let usage) = await fetcher.fetch() else { return XCTFail("Expected model list") }
+        XCTAssertEqual(usage.apiInfo?.models, ["model-a", "model-z"])
+        XCTAssertNil(usage.apiInfo?.balances)
+        XCTAssertNil(usage.balance)
+        XCTAssertEqual(try info(fetcher.parse(["data": [[String: Any]]()])).models, [])
+        guard case .failure = fetcher.parse(["data": [["id": ""]]]) else { return XCTFail() }
+
+        let state = ServiceRuntime(config: channel, status: .ok(usage, fetchedAt: Date()))
+        let encoded = try encodeRelayPayloadJSON(states: [state], lastUpdated: nil, config: config)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let row = try XCTUnwrap((payload["services"] as? [[String: Any]])?.first)
+        let settings = try XCTUnwrap(payload["config"] as? [String: Any])
+        XCTAssertEqual((row["config"] as? [String: Any])?["fetcher"] as? String, "yichuan")
+        XCTAssertEqual((settings["services"] as? [[String: Any]])?.first?["fetcher"] as? String, "yichuan")
+        let status = try XCTUnwrap(row["status"] as? [String: Any])
+        let value = try XCTUnwrap(status["usage"] as? [String: Any])
+        XCTAssertEqual((value["apiInfo"] as? [String: Any])?["models"] as? [String], ["model-a", "model-z"])
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("synthetic-key"))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("synthetic-key"))
+    }
+
     func testFetchAuthenticationNetworkAndKeyErrorsAreSanitized() async throws {
         for code in [401, 403, 429, 500] {
-            let fetcher = ProviderAPIFetcher(serviceID: "yicloud", kind: .yicloud,
-                readKey: { _ in "synthetic-secret" }, request: { url, headers in
-                    XCTAssertEqual(url, "https://token-api.yicloud.com/v1/models")
-                    XCTAssertEqual(headers["Authorization"], "Bearer synthetic-secret")
-                    return (["message": "synthetic-secret"], code)
-                })
-            guard case .failure(let message) = await fetcher.fetch() else { return XCTFail() }
-            XCTAssertFalse(message.contains("synthetic-secret"))
+            for (kind, host) in [(FetcherKind.yicloud, "token-api.yicloud.com"), (.yichuan, "api.nxtpath.online")] {
+                let fetcher = ProviderAPIFetcher(serviceID: kind.rawValue, kind: kind,
+                    readKey: { _ in "synthetic-secret" }, request: { url, headers in
+                        XCTAssertEqual(url, "https://\(host)/v1/models")
+                        XCTAssertEqual(headers["Authorization"], "Bearer synthetic-secret")
+                        return (["message": "synthetic-secret"], code)
+                    })
+                guard case .failure(let message) = await fetcher.fetch() else { return XCTFail() }
+                XCTAssertTrue(message.contains(code == 401 || code == 403 ? "无查询权限" : "HTTP \(code)"))
+                XCTAssertFalse(message.contains("synthetic-secret"))
+            }
         }
         let network = ProviderAPIFetcher(serviceID: "deepseek", kind: .deepseek,
             readKey: { _ in "key" }, request: { _, _ in throw Http.HttpError.network("synthetic-secret") })
@@ -116,19 +159,26 @@ final class ProviderAPITests: XCTestCase {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("tokendeck-api-cache-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: cacheDir) }
-        for (name, parsed) in [
-            ("deepseek", try info(ProviderAPIFetcher(serviceID: "deepseek", kind: .deepseek).parse(balance))),
-            ("yicloud", APIInfo(balances: nil, isAvailable: nil, models: ["Kimi-K3"])),
-            ("openrouter", APIInfo(balances: nil, isAvailable: nil, models: nil,
-                openRouter: OpenRouterInfo(scope: .key, used: 2.5, remaining: 7.5, limit: 10, reset: "monthly")))] {
+        var providers = AppConfig(refreshSeconds: 300, services: [])
+        try ProviderAPIImport.apply(["deepseek": "one", "yicloud": "two", "yichuan": "three", "openrouter": "four"],
+                                    config: &providers) { _, _ in }
+        for config in providers.services {
+            let name = config.id
+            let parsed: APIInfo
+            switch config.fetcher {
+            case .deepseek: parsed = try info(ProviderAPIFetcher(serviceID: name, kind: .deepseek).parse(balance))
+            case .yicloud, .yichuan: parsed = APIInfo(balances: nil, isAvailable: nil, models: ["Kimi-K3"])
+            case .openRouter:
+                parsed = APIInfo(balances: nil, isAvailable: nil, models: nil,
+                    openRouter: OpenRouterInfo(scope: .key, used: 2.5, remaining: 7.5, limit: 10, reset: "monthly"))
+            default: return XCTFail("Unexpected provider")
+            }
             let service = "api-test-" + UUID().uuidString
             UsageCache.write(Usage(apiInfo: parsed), service: service, directory: cacheDir)
             let cached = try XCTUnwrap(UsageCache.read(service, directory: cacheDir)?.usage.apiInfo)
             XCTAssertEqual(cached.models, parsed.models)
             XCTAssertEqual(cached.balances?.first?.total, parsed.balances?.first?.total)
             XCTAssertEqual(cached.openRouter?.remaining, parsed.openRouter?.remaining)
-            let config = ServiceConfig(id: name, title: name, accent: "#4D6BFE", category: .apiUsage,
-                                       fetcher: name == "deepseek" ? .deepseek : (name == "openrouter" ? .openRouter : .yicloud))
             let runtime = ServiceRuntime(config: config, status: .ok(Usage(apiInfo: parsed), fetchedAt: Date()))
             let relay = String(decoding: relayPayloadJSON(states: [runtime], lastUpdated: nil), as: UTF8.self)
             XCTAssertTrue(relay.contains("apiInfo"))

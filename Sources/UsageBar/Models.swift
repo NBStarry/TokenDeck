@@ -235,6 +235,7 @@ enum FetcherKind: String, Codable {
     case newAPI
     case deepseek
     case yicloud
+    case yichuan
     case openRouter
     case phanthyCode
     case unsupported
@@ -408,7 +409,7 @@ enum DisplayContent: String, CaseIterable, Identifiable {
         case .deepseek: return [.balance, .updatedAt]
         case .openRouter: return [.balance, .used, .updatedAt]
         case .phanthyCode: return [.balance, .used, .resetCountdown, .updatedAt]
-        case .yicloud: return [.models, .updatedAt]
+        case .yicloud, .yichuan: return [.models, .updatedAt]
         default: return options(for: config.category)
         }
     }

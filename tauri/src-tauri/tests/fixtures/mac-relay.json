@@ -235,6 +235,24 @@
           ]
         }
       }
+    },
+    {
+      "config": {
+        "id": "yichuan",
+        "title": "Yichuan",
+        "accent": "#0EA5E9",
+        "category": "apiUsage",
+        "fetcher": "yichuan",
+        "enabled": true
+      },
+      "status": {
+        "kind": "ok",
+        "fetchedAt": "2030-01-01T00:00:00Z",
+        "usage": {
+          "windows": [],
+          "apiInfo": { "models": ["model-a", "model-z"] }
+        }
+      }
     }
   ],
   "routing": {

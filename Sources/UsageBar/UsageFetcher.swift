@@ -354,7 +354,7 @@ func makeFetcher(for config: ServiceConfig) -> UsageFetcher? {
         return NewAPIFetcher(config: config)
     case .phanthyCode:
         return PhanthyFetcher(serviceID: config.id)
-    case .deepseek, .yicloud, .openRouter:
+    case .deepseek, .yicloud, .yichuan, .openRouter:
         return ProviderAPIFetcher(serviceID: config.id, kind: config.fetcher)
     case .unsupported:
         return nil

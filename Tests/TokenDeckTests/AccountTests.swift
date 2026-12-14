@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import Security
 @testable import TokenDeck
 
 private func credentials(_ number: Int, token: String = "token") -> CredentialStore.CodexCreds {
@@ -126,6 +127,7 @@ final class AccountTests: XCTestCase {
         store.synchronizeCurrentAccount()
         XCTAssertEqual(store.states.map(\.id), [b, "claude", a])
         XCTAssertEqual(fixture.persisted?.cardOrder, [b, "claude", a])
+        XCTAssertEqual(fixture.persisted?.services.map(\.id), ["codex", "claude"])
         await store.refresh()
         XCTAssertEqual(store.states.map(\.id), [b, "claude", a])
         XCTAssertTrue(store.states[0].isCurrentAccount)
@@ -136,6 +138,7 @@ final class AccountTests: XCTestCase {
         await store.refresh()
         store.synchronizeCurrentAccount()
         XCTAssertEqual(store.states.map(\.id), ["claude", a, b])
+        XCTAssertEqual(store.config.services.map(\.id), ["claude", "codex"])
         XCTAssertEqual(fixture.saveCount, saves)
         let reloaded = UsageStore(config: restored, dependencies: fixture.dependencies())
         XCTAssertEqual(reloaded.states.map(\.id), ["claude", b, a])
@@ -163,8 +166,110 @@ final class AccountTests: XCTestCase {
         var renamed = store.config
         renamed.codexAccounts[0].name = "Renamed"
         XCTAssertEqual(UsageStore(config: renamed, dependencies: fixture.dependencies()).states.first?.id, a)
-        store.moveService("codex", by: -1)
+        store.moveService("codex", by: 1)
+        XCTAssertEqual(store.config.cardOrder, ["claude", a, b])
+        XCTAssertEqual(store.states.map(\.id), ["claude", a, b])
+    }
+
+    @MainActor func testEmptyOrderStartupAlignsCurrentCodexWithoutSaving() {
+        let fixture = Fixture()
+        fixture.current = credentials(0)
+        var config = fixture.config(count: 2, claude: true)
+        config.services.insert(ServiceConfig(id: "off", title: "Off", accent: "#AAAAAA", enabled: false), at: 1)
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        XCTAssertEqual(store.states.map(\.id), [credentials(0).identity, "claude", credentials(1).identity])
+        XCTAssertEqual(store.config.services.map(\.id), ["codex", "off", "claude"])
         XCTAssertTrue(store.config.cardOrder.isEmpty)
+        XCTAssertEqual(fixture.saveCount, 0)
+    }
+
+    @MainActor func testReenabledServiceFollowsExistingCardOrder() {
+        let fixture = Fixture()
+        var config = fixture.config(count: 2, claude: true)
+        config.services[0].enabled = false // Claude 的旧槽位在 Codex 前面。
+        let a = credentials(0).identity, b = credentials(1).identity
+        config.cardOrder = [b, "claude", a]
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        XCTAssertEqual(store.states.map(\.id), [b, a])
+        store.setServiceEnabled("claude", enabled: true)
+        XCTAssertEqual(store.states.map(\.id), config.cardOrder)
+        XCTAssertEqual(store.config.services.map(\.id), ["codex", "claude"])
+        XCTAssertEqual(fixture.persisted?.cardOrder, config.cardOrder)
+        XCTAssertEqual(fixture.saveCount, 1)
+    }
+
+    @MainActor func testStartupAndDragAlignEnabledSlotsAndBothRelayLists() throws {
+        let fixture = Fixture()
+        fixture.current = credentials(0)
+        let a = credentials(0).identity, b = credentials(1).identity
+        var config = fixture.config(count: 2, claude: true)
+        let gemini = AppConfig.antigravityDefaultServices(enabled: true)[0]
+        config.services.insert(ServiceConfig(id: "off", title: "Off", accent: "#AAAAAA", enabled: false), at: 1)
+        config.services.append(gemini)
+        config.cardOrder = [b, "claude", a] // 旧配置尚未包含 Gemini。
+        var dependencies = fixture.dependencies()
+        dependencies.savedCredentials = { _ in XCTFail("Unexpected keychain read"); return nil }
+        let store = UsageStore(config: config, dependencies: dependencies)
+        XCTAssertEqual(store.config.services.map(\.id), ["codex", "off", "claude", gemini.id])
+        XCTAssertEqual(store.states.map(\.id), [b, "claude", a, gemini.id])
+        XCTAssertEqual(fixture.saveCount, 0)
+
+        store.moveCard(gemini.id, to: b)
+        let cards = [gemini.id, b, "claude", a]
+        XCTAssertEqual(store.states.map(\.id), cards)
+        XCTAssertEqual(fixture.persisted?.services.map(\.id), [gemini.id, "off", "codex", "claude"])
+        XCTAssertEqual(fixture.saveCount, 1)
+        let data = try encodeRelayPayloadJSON(states: store.states, lastUpdated: nil, config: store.config)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let services = try XCTUnwrap(payload["services"] as? [[String: Any]])
+        let settings = try XCTUnwrap(payload["config"] as? [String: Any])
+        let rows = try XCTUnwrap(settings["services"] as? [[String: Any]])
+        XCTAssertEqual(services.compactMap { ($0["config"] as? [String: Any])?["id"] as? String }, cards)
+        XCTAssertEqual(rows.compactMap { $0["id"] as? String }, cards + ["off"])
+        XCTAssertEqual(rows.last?["enabled"] as? Bool, false)
+    }
+
+    @MainActor func testServiceMovesGroupCodexInCardOrderAndSurviveReload() throws {
+        let fixture = Fixture()
+        fixture.current = credentials(0)
+        let a = credentials(0).identity, b = credentials(1).identity, c = credentials(2).identity
+        var config = fixture.config(count: 3, claude: true)
+        let gemini = AppConfig.antigravityDefaultServices(enabled: true)[0]
+        config.services.append(gemini)
+        config.cardOrder = [c, gemini.id, b, "claude", a]
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        store.moveService(gemini.id, by: -1)
+        let expected = [gemini.id, c, b, a, "claude"]
+        XCTAssertEqual(store.states.map(\.id), expected)
+        XCTAssertEqual(fixture.persisted?.cardOrder, expected)
+        let data = try JSONEncoder().encode(XCTUnwrap(fixture.persisted))
+        let restored = try JSONDecoder().decode(AppConfig.self, from: data)
+        let reloaded = UsageStore(config: restored, dependencies: fixture.dependencies())
+        XCTAssertEqual(reloaded.states.map(\.id), expected)
+        XCTAssertEqual(reloaded.config.services.map(\.id), [gemini.id, "codex", "claude"])
+        XCTAssertEqual(fixture.saveCount, 1)
+        reloaded.moveService(gemini.id, by: 1)
+        XCTAssertEqual(reloaded.states.map(\.id), [c, b, a, gemini.id, "claude"])
+        XCTAssertEqual(fixture.persisted?.services.map(\.id), ["codex", gemini.id, "claude"])
+    }
+
+    @MainActor func testServiceMoveIncludesUnsavedCurrentAndPreservesDisabledCodexOrder() {
+        let fixture = Fixture()
+        fixture.current = credentials(2)
+        let a = credentials(0).identity, b = credentials(1).identity, current = credentials(2).identity
+        let config = fixture.config(count: 2, claude: true)
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        store.moveService("codex", by: 1)
+        XCTAssertEqual(store.config.cardOrder, ["claude", current, a, b])
+        store.moveService("codex", by: -1)
+        XCTAssertEqual(store.config.cardOrder, [current, a, b, "claude"])
+        store.moveCard(b, to: current)
+        store.setServiceEnabled("codex", enabled: false)
+        store.moveService("claude", by: -1)
+        XCTAssertEqual(store.config.cardOrder, ["claude", b, current, a])
+        XCTAssertEqual(store.states.map(\.id), ["claude"])
+        store.setServiceEnabled("codex", enabled: true)
+        XCTAssertEqual(store.states.map(\.id), ["claude", b, current, a])
     }
 
     @MainActor func testInvalidOrFailedCardMoveDoesNotSaveOrChangeOrder() {
@@ -545,6 +650,81 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(fixture.cache.count, 10)
     }
 
+    func testCodexRemovalFallbackUsesScopedArgumentsAndKeepsOriginalError() {
+        let id = "synthetic account"
+        let status = errSecInteractionNotAllowed
+        for code: Int32 in [0, 44] {
+            var calls = 0
+            XCTAssertNoThrow(try CredentialStore.finishCodexRemoval(id, status: status, packaged: true) { url, args, input, timeout in
+                calls += 1
+                XCTAssertEqual(url.path, "/usr/bin/security")
+                XCTAssertEqual(args, ["delete-generic-password", "-s", "app.tokenusagedashboard.codex", "-a", id])
+                XCTAssertTrue(input.isEmpty)
+                XCTAssertEqual(timeout, 5)
+                return .init(terminationStatus: code, output: Data(), timedOut: false)
+            })
+            XCTAssertEqual(calls, 1)
+        }
+        let failures: [KeychainBridge.HelperRunResult?] = [
+            .init(terminationStatus: 1, output: Data(), timedOut: false),
+            .init(terminationStatus: 0, output: Data(), timedOut: true), nil
+        ]
+        for result in failures {
+            XCTAssertThrowsError(try CredentialStore.finishCodexRemoval(id, status: status, packaged: true) { _, _, _, _ in result }) {
+                XCTAssertEqual(($0 as NSError).domain, NSOSStatusErrorDomain)
+                XCTAssertEqual(($0 as NSError).code, Int(status))
+            }
+        }
+    }
+
+    func testCodexRemovalSkipsUnneededOrUnsafeFallback() {
+        func unexpectedRun(_: URL, _: [String], _: Data, _: TimeInterval) -> KeychainBridge.HelperRunResult? {
+            XCTFail("Unexpected security invocation")
+            return nil
+        }
+        for status in [errSecSuccess, errSecItemNotFound] {
+            XCTAssertNoThrow(try CredentialStore.finishCodexRemoval("id", status: status, packaged: true, run: unexpectedRun))
+        }
+        for (id, packaged) in [("id", false), ("", true), ("-a", true), ("id\0suffix", true)] {
+            XCTAssertThrowsError(try CredentialStore.finishCodexRemoval(id, status: errSecAuthFailed, packaged: packaged, run: unexpectedRun))
+        }
+    }
+
+    @MainActor func testRemovalCommitsOnceEvenWhenCredentialCleanupFails() {
+        let a = credentials(0).identity, b = credentials(1).identity
+        for cleanupFails in [false, true] {
+            let fixture = Fixture()
+            var config = fixture.config(count: 2, claude: true)
+            config.cardOrder = [a, "claude", a, b]
+            fixture.cache[a] = .init(usage: usage(95), ts: Date())
+            var dependencies = fixture.dependencies()
+            dependencies.removeCredentials = { id in
+                XCTAssertEqual(id, a)
+                XCTAssertEqual(fixture.persisted?.codexAccounts.map(\.id), [b])
+                XCTAssertEqual(fixture.persisted?.cardOrder, ["claude", b])
+                if cleanupFails { throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "拒绝访问"]) }
+                fixture.saved[id] = nil
+            }
+            let store = UsageStore(config: config, dependencies: dependencies)
+            XCTAssertEqual(store.activeAlertCount, 1)
+            XCTAssertEqual(store.routingSnapshot?.pools.codex.primary?.serviceId, a)
+            store.removeAccount(a)
+            XCTAssertEqual(fixture.saveCount, 1)
+            XCTAssertEqual(fixture.persisted?.codexAccounts.map(\.id), [b])
+            XCTAssertEqual(fixture.persisted?.cardOrder, ["claude", b])
+            XCTAssertEqual(store.config.codexAccounts.map(\.id), [b])
+            XCTAssertEqual(store.config.cardOrder, ["claude", b])
+            XCTAssertEqual(store.config.services.map(\.id), ["claude", "codex"])
+            XCTAssertEqual(store.states.map(\.id), ["claude", b])
+            XCTAssertEqual(store.activeAlertCardID, "claude")
+            XCTAssertEqual(store.activeAlertCount, 0)
+            XCTAssertNil(store.routingSnapshot?.pools.codex.primary)
+            XCTAssertEqual(fixture.saved[a] != nil, cleanupFails)
+            XCTAssertEqual(store.accountError, cleanupFails ? "账号已移除，但钥匙串旧副本清理失败（拒绝访问）" : nil)
+            XCTAssertEqual(store.accountNotice, cleanupFails ? nil : "账号已移除")
+        }
+    }
+
     @MainActor func testRemovalDuringRefreshCannotRestoreAccountOrWriteCache() async {
         let fixture = Fixture()
         let config = fixture.config(count: 3)
@@ -621,11 +801,18 @@ final class AccountTests: XCTestCase {
 
     @MainActor func testFailedSaveDoesNotEraseOrRetainUnregisteredCredentials() {
         let fixture = Fixture()
-        let store = UsageStore(config: fixture.config(count: 1), dependencies: fixture.dependencies())
+        var config = fixture.config(count: 1)
+        config.cardOrder = [credentials(0).identity]
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
         fixture.failSave = true
         store.removeAccount(credentials(0).identity)
         XCTAssertNotNil(fixture.saved[credentials(0).identity])
         XCTAssertEqual(store.config.codexAccounts.count, 1)
+        XCTAssertEqual(store.config.cardOrder, config.cardOrder)
+        XCTAssertEqual(store.states.map(\.id), config.cardOrder)
+        XCTAssertNil(fixture.persisted)
+        XCTAssertNil(store.accountNotice)
+        XCTAssertNotNil(store.accountError)
         fixture.current = credentials(1)
         store.addCurrentAccount()
         XCTAssertNil(fixture.saved[credentials(1).identity])

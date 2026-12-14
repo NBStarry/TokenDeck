@@ -121,7 +121,7 @@ struct DisplaySettingsView: View {
                 AlertSettingsView()
             }
 
-            Text("上移或下移渠道将清除手动卡片顺序，恢复渠道排序。")
+            Text("渠道顺序与主面板卡片顺序双向同步，任一处调整都会同步更新。")
                 .font(.system(size: 10)).foregroundColor(Theme.subGray)
 
             Text("渠道商")

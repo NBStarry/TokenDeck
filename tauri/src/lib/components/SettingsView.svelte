@@ -54,7 +54,7 @@
         { key: 'updatedAt', label: '更新时间' },
       ];
     }
-    if (cfg.fetcher === 'yicloud') {
+    if (cfg.fetcher === 'yicloud' || cfg.fetcher === 'yichuan') {
       return [
         { key: 'models', label: '模型列表' },
         { key: 'updatedAt', label: '更新时间' },

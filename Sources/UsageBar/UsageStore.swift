@@ -138,6 +138,7 @@ final class UsageStore: ObservableObject {
 
         synchronizeCurrentAccount()
         rebuildStates()
+        self.config = configWithCardOrder(config.cardOrder)
         refreshActiveAlertsFromCurrentStates()
         recomputeRouting(persist: false)
     }
@@ -174,9 +175,7 @@ final class UsageStore: ObservableObject {
         var order = (config.cardOrder + states.map(\.id)).filter { seen.insert($0).inserted }
         order.removeAll { $0 == id }
         order.insert(id, at: 0)
-        var next = config
-        next.cardOrder = order
-        if !applyConfig(next) {
+        if !applyConfig(configWithCardOrder(order)) {
             accountNotice = "已切换为 \(accountName(id))，但卡片顺序未保存。"
         }
     }
@@ -260,23 +259,28 @@ final class UsageStore: ObservableObject {
         guard config.codexAccounts.contains(where: { $0.id == id }) else { return }
         var next = config
         next.codexAccounts.removeAll { $0.id == id }
+        next.cardOrder.removeAll { $0 == id }
         do {
             // Persist first: a failed config write must never erase the saved login.
             try dependencies.saveConfig(next)
-            do {
-                try dependencies.removeCredentials(id)
-            } catch {
-                try dependencies.saveConfig(config)
-                throw error
-            }
-            config = next
-            generations[id] = UUID()
-            rebuildStates()
-            refreshActiveAlertsFromCurrentStates()
-            recomputeRouting(persist: true)
-            configSaveError = nil
+        } catch {
+            accountError = error.localizedDescription
+            return
+        }
+        do {
+            try dependencies.removeCredentials(id)
             accountError = nil
-        } catch { accountError = error.localizedDescription }
+            accountNotice = "账号已移除"
+        } catch {
+            accountError = "账号已移除，但钥匙串旧副本清理失败（\(error.localizedDescription)）"
+        }
+        config = next
+        configSaveError = nil
+        generations[id] = UUID()
+        rebuildStates()
+        config = configWithCardOrder(config.cardOrder)
+        refreshActiveAlertsFromCurrentStates()
+        recomputeRouting(persist: true)
     }
 
     func start() {
@@ -323,8 +327,11 @@ final class UsageStore: ObservableObject {
         var next = config
         guard let idx = next.services.firstIndex(where: { $0.id == id }) else { return }
         next.services[idx].enabled = enabled
-        applyConfig(next)
-        if enabled { Task { await refresh() } }
+        guard applyConfig(next) else { return }
+        if enabled {
+            config = configWithCardOrder(config.cardOrder)
+            Task { await refresh() }
+        }
     }
 
     func moveService(_ id: String, by delta: Int) {
@@ -334,8 +341,36 @@ final class UsageStore: ObservableObject {
         guard newIndex != idx else { return }
         let item = next.services.remove(at: idx)
         next.services.insert(item, at: newIndex)
-        next.cardOrder = []
+
+        // 已停用的 Codex 没有可见卡片，仍按原卡序保留账号；未排序的账号按当前账号优先补齐。
+        let accounts = [currentAccountID].compactMap { $0 } + config.codexAccounts.map(\.id)
+        var remaining = Set(accounts)
+        let codexIDs = (config.cardOrder + accounts).filter { remaining.remove($0) != nil }
+        next.cardOrder = next.services.flatMap { service in
+            guard service.fetcher == .codexWham else { return [service.id] }
+            return codexIDs.isEmpty ? ["codex-unavailable"] : codexIDs
+        }
         applyConfig(next)
+    }
+
+    private func configWithCardOrder(_ order: [String]) -> AppConfig {
+        var next = config
+        next.cardOrder = order
+        // 只按实际可见卡片的首次出现给渠道排序；旧配置可能缺卡或含已删除的账号。
+        var channel: [String: String] = [:]
+        for card in states {
+            channel[card.id] = card.config.fetcher == .codexWham ? "codex" : card.id
+        }
+        var rank: [String: Int] = [:]
+        for cardID in order + states.map(\.id) {
+            if let id = channel[cardID], rank[id] == nil { rank[id] = rank.count }
+        }
+        let slots = config.services.indices.filter { config.services[$0].enabled }
+        let sorted = slots.map { config.services[$0] }.sorted {
+            rank[$0.id, default: .max] < rank[$1.id, default: .max]
+        }
+        for (slot, service) in zip(slots, sorted) { next.services[slot] = service }
+        return next
     }
 
     func moveCard(_ id: String, to targetID: String) {
@@ -347,9 +382,7 @@ final class UsageStore: ObservableObject {
         order.removeAll { $0 == id }
         guard let destination = order.firstIndex(of: targetID) else { return }
         order.insert(id, at: destination + (source < target ? 1 : 0))
-        var next = config
-        next.cardOrder = order
-        applyConfig(next)
+        applyConfig(configWithCardOrder(order))
     }
 
     func moveCard(_ id: String, by delta: Int) {

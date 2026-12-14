@@ -67,12 +67,14 @@ enum KeychainBridge {
     /// 带超时与并发管道读取的辅助进程执行器（防止 helper 异常挂起或管道满死锁）。
     static func runHelperProcess(
         executableURL: URL,
+        arguments: [String] = [],
         inputData: Data,
         timeout: TimeInterval
     ) -> HelperRunResult? {
         let process = Process()
         let input = Pipe(), output = Pipe()
         process.executableURL = executableURL
+        process.arguments = arguments
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

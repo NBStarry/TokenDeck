@@ -34,7 +34,7 @@ private struct RelayConfig: Encodable {
     let title: String
     let accent: String
     let category: String   // "subscription" | "apiUsage"
-    let fetcher: String    // "claudeOauth" | "codexWham" | "newAPI" | "deepseek" | "yicloud" | "unsupported"
+    let fetcher: String    // 与手机 FetcherKind 对齐，见 fetcherString。
     let credentialFile: String?
     let enabled: Bool
     let display: ServiceDisplayOptions
@@ -135,6 +135,7 @@ private func fetcherString(_ f: FetcherKind) -> String {
     case .newAPI:      return "newAPI"
     case .deepseek: return "deepseek"
     case .yicloud: return "yicloud"
+    case .yichuan: return "yichuan"
     case .phanthyCode: return "phanthyCode"
     case .openRouter: return "unsupported" // Older mobile decoders must still accept the snapshot.
     case .unsupported: return "unsupported"
