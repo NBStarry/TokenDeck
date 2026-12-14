@@ -201,8 +201,8 @@ class UsageWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        fun isUnstartedFiveHour(label: String, pct: Int, resetAtMs: Long): Boolean {
-            if (pct != 0 || resetAtMs > 0L) return false
+        fun isUnstartedFiveHour(label: String, rawPct: Double, resetAtMs: Long): Boolean {
+            if (rawPct != 0.0 || resetAtMs > 0L) return false
             val norm = label.trim().lowercase(Locale.US)
             return norm == "5 小时" || norm == "5小时" || norm == "5h" || norm == "5时"
         }
@@ -434,9 +434,10 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 val w = if (i < n) wins?.optJSONObject(i) else null
                 if (w != null) {
                     val label = stringOr(w, "label", "")
-                    val pct = safeDouble(w, "pct", 0.0).toInt().coerceIn(0, 100)
+                    val rawPct = safeDouble(w, "pct", 0.0)
+                    val pct = Math.round(rawPct).toInt().coerceIn(0, 100)
                     val resetAtMs = w.optLong("resetAtMs", 0L)
-                    val unstarted = isUnstartedFiveHour(label, pct, resetAtMs)
+                    val unstarted = isUnstartedFiveHour(label, rawPct, resetAtMs)
                     views.setViewVisibility(WIN_ROW[i], View.VISIBLE)
                     views.setTextViewText(WIN_LABEL[i], label)
                     views.setTextViewText(WIN_RESET[i], if (unstarted) "" else countdown(resetAtMs))
@@ -1165,9 +1166,10 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                 if (w != null) {
                     val label = w.optString("label", "")
                     val rawPct = w.optDouble("pct", 0.0)
-                    val pct = (if (rawPct.isFinite()) rawPct else 0.0).toInt().coerceIn(0, 100)
+                    val finitePct = if (rawPct.isFinite()) rawPct else 0.0
+                    val pct = Math.round(finitePct).toInt().coerceIn(0, 100)
                     val resetAtMs = w.optLong("resetAtMs", 0L)
-                    val unstarted = UsageWidgetProvider.isUnstartedFiveHour(label, pct, resetAtMs)
+                    val unstarted = UsageWidgetProvider.isUnstartedFiveHour(label, finitePct, resetAtMs)
                     views.setViewVisibility(ids.rows[i], View.VISIBLE)
                     views.setTextViewText(ids.labels[i], label)
                     views.setTextViewText(ids.resets[i], if (unstarted) "" else UsageWidgetProvider.countdown(resetAtMs))

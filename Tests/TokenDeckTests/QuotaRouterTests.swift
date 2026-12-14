@@ -224,11 +224,16 @@ final class QuotaRouterTests: XCTestCase {
         // current + low5hBackup + healthyBackup = 3 个健康账号（排除 expired stale 与 error）
         XCTAssertEqual(snap.pools.codex.healthyAccountCount, 3)
 
-        // 行动项含切备用号（携带 targetShortId + targetServiceId）与预热 Claude 5h
+        // 行动项含切备用号（携带 targetShortId + targetServiceId）与预热 Claude 5h，且文案不重复报余量百分比/多余模型名
         let switchAction = snap.routing.actions.first(where: { $0.kind == "switch_codex_backup" })
         XCTAssertEqual(switchAction?.targetShortId, "syn2")
         XCTAssertEqual(switchAction?.targetServiceId, healthyBackupID)
         XCTAssertTrue(snap.routing.actions.contains(where: { $0.kind == "prewarm_claude_5h" }))
+        for copy in [snap.routing.headline, snap.routing.summary] + snap.routing.actions.map(\.label) {
+            XCTAssertFalse(copy.contains("%"), "Routing copy must not repeat quota percentages: \(copy)")
+            XCTAssertFalse(copy.contains("Neon"), "Routing copy must not expose model name Neon: \(copy)")
+            XCTAssertFalse(copy.contains("Carbon"), "Routing copy must not expose model name Carbon: \(copy)")
+        }
 
         // T1..T7 完整且合法
         XCTAssertEqual(snap.routing.tasks.map(\.id), ["T1", "T2", "T3", "T4", "T5", "T6", "T7"])

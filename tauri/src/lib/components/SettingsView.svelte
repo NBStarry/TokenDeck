@@ -61,8 +61,9 @@
       ];
     }
     if (cfg.category === 'subscription') {
+      const isAntigravity = cfg.fetcher === 'antigravityLocal' || cfg.id.startsWith('antigravity-');
       return [
-        { key: 'plan', label: '套餐' },
+        ...(isAntigravity ? [] : [{ key: 'plan', label: '套餐' }]),
         { key: 'fiveHour', label: '5 小时' },
         { key: 'weekly', label: '周额度' },
         ...(cfg.fetcher === 'codexWham' ? [{ key: 'balance', label: '剩余额度' }] : []),

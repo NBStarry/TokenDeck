@@ -233,7 +233,7 @@ final class CardCollapseTests: XCTestCase {
             let status = ServiceStatus.ok(usage, fetchedAt: Date())
             let parts = ServiceCardView.collapsedQuotaBriefs(status, display: .init())
             XCTAssertEqual(parts.map(\.label), ["5时", "周"])
-            XCTAssertEqual(parts[0].valueText, percent.isFinite ? ServiceCardView.percentLabel(min(100, max(0, percent))) : "比例不可用")
+            XCTAssertEqual(parts[0].valueText, percent.isFinite ? ServiceCardView.integerPercentLabel(percent) : "比例不可用")
             XCTAssertEqual(parts[0].valueColor, percent.isFinite ? Theme.barColor(percent) : Theme.subGray)
             XCTAssertEqual(ServiceCardView.quotaBriefs(status, display: .init()).map { $0.1 }, parts.map(\.valueText))
             let weekly = ServiceCardView.collapsedQuotaBriefs(status, display: .init(fiveHour: false))
@@ -287,7 +287,7 @@ final class CardCollapseTests: XCTestCase {
         XCTAssertEqual(hidden.first?.fontSize, 12)
         XCTAssertFalse(hidden.map(\.text).joined().contains("400"))
         let windows = Usage(windows: [UsageWindow(label: "5小时", pct: 74.9, resetAt: nil), UsageWindow(label: "周", pct: 90, resetAt: nil)], codexCredits: CodexCredits(balance: 999, unlimited: false))
-        let windowParts = check(.ok(windows, fetchedAt: Date()), "5小时 74.9% / 周 90%")
+        let windowParts = check(.ok(windows, fetchedAt: Date()), "5小时 75% / 周 90%")
         XCTAssertEqual(windowParts.map(\.color), [.white, Theme.barColor(74.9), .white, .white, Theme.barColor(90)])
         XCTAssertFalse(ServiceCardView.summary(.ok(windows, fetchedAt: Date()), display: .init(), isCodex: true).contains("credits"))
         XCTAssertEqual(check(.ok(windows, fetchedAt: Date()), "无可展示内容", display: .init(fiveHour: false, weekly: false)).first?.fontSize, 12)
@@ -541,23 +541,33 @@ final class CardCollapseTests: XCTestCase {
         let display = ServiceDisplayOptions()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        // 5h 未启动态摘要
+        // 5h 未启动态 + 订阅窗口整数百分比（消除 9.2% / 10.1% 小数残留）
         let agyClaude = Usage(
-            plan: "Opus 5.5 独立池",
+            plan: nil,
             windows: [
                 UsageWindow(label: "5 小时", pct: 0, resetAt: nil, kind: .fiveHour),
-                UsageWindow(label: "周", pct: 1, resetAt: now.addingTimeInterval(3 * 86400 + 7 * 3600), kind: .weekly)
+                UsageWindow(label: "周", pct: 9.2, resetAt: now.addingTimeInterval(3 * 86400 + 7 * 3600), kind: .weekly)
             ]
         )
         XCTAssertTrue(agyClaude.windows[0].isUnstartedFiveHour)
-        XCTAssertEqual(ServiceCardView.summary(.ok(agyClaude, fetchedAt: now), display: display), "5时 未启 / 周 1%")
+        XCTAssertEqual(ServiceCardView.summary(.ok(agyClaude, fetchedAt: now), display: display), "5时 未启 / 周 9%")
         let agyBriefs = ServiceCardView.collapsedQuotaBriefs(.ok(agyClaude, fetchedAt: now), display: display, detectUnstarted: true)
         XCTAssertEqual(agyBriefs.map(\.label), ["5时", "周"])
-        XCTAssertEqual(agyBriefs.map(\.valueText), ["未启", "1%"])
+        XCTAssertEqual(agyBriefs.map(\.valueText), ["未启", "9%"])
         XCTAssertEqual(agyBriefs[0].valueColor, Theme.subGray)
 
+        let agyGemini = Usage(
+            plan: nil,
+            windows: [
+                UsageWindow(label: "5 小时", pct: 10.1, resetAt: now.addingTimeInterval(3600), kind: .fiveHour),
+                UsageWindow(label: "周", pct: 9.6, resetAt: now.addingTimeInterval(5 * 86400), kind: .weekly)
+            ]
+        )
+        XCTAssertEqual(ServiceCardView.summary(.ok(agyGemini, fetchedAt: now), display: display), "5 小时 10% / 周 10%")
+        XCTAssertEqual(ServiceCardView.collapsedQuotaBriefs(.ok(agyGemini, fetchedAt: now), display: display, detectUnstarted: true).map(\.valueText), ["10%", "10%"])
+
         // Antigravity 缺快照中性提示
-        let neutral = Usage(plan: "AGY · Neon/Carbon", windows: [], neutralNotice: "未检测到 Antigravity 本地快照")
+        let neutral = Usage(plan: nil, windows: [], neutralNotice: "未检测到 Antigravity 本地快照")
         XCTAssertEqual(ServiceCardView.summary(.ok(neutral, fetchedAt: now), display: display), "未检测到快照")
         XCTAssertTrue(ServiceCardView.hasVisibleSubscriptionBody(usage: neutral, display: display, fetcher: .antigravityLocal))
 
@@ -616,17 +626,18 @@ final class CardCollapseTests: XCTestCase {
             healthyAccountCount: 2
         )
 
-        XCTAssertEqual(RoutingCardView.formatFiveHourText(geminiPool), "5h剩80%")
-        XCTAssertEqual(RoutingCardView.formatFiveHourText(claudePool), "5h未启")
-        XCTAssertEqual(RoutingCardView.formatWeeklyText(codexPool.asPoolStatus), "周剩37%")
-        XCTAssertEqual(RoutingCardView.formatPace(codexPool.paceRatio), "3.3x")
+        XCTAssertEqual(RoutingCardView.statusWord(for: .normal), "正常")
+        XCTAssertEqual(RoutingCardView.statusWord(for: .surplus), "过剩")
+        XCTAssertEqual(RoutingCardView.statusWord(for: .throttled), "偏紧")
+        XCTAssertEqual(RoutingCardView.statusWord(for: .critical), "熔断")
+        XCTAssertEqual(RoutingCardView.statusWord(for: .unknown), "未接入")
 
         let tasks = [
             RoutingTask(id: "T1", label: "核心工程开发", pool: "codex", model: "GPT-6.3 Astra", effort: "med", overflow: "切 #synB / Opus 5.5", note: "主号偏紧降 med"),
-            RoutingTask(id: "T2", label: "架构规划/Spec", pool: "claude", model: "Opus 5.5", effort: "high", overflow: "Gemini Neon", note: "独立池充裕，可预热 5h 窗")
+            RoutingTask(id: "T2", label: "架构规划/Spec", pool: "claude", model: "Opus 5.5", effort: "high", overflow: "Gemini", note: "独立池过剩，优先承接")
         ]
         let actions = [
-            RoutingAction(kind: "switch_codex_backup", label: "切备用号 #synB（周剩 98%）", targetShortId: "synB", targetServiceId: "codex-syn-b")
+            RoutingAction(kind: "switch_codex_backup", label: "建议切至备用号 #synB", targetShortId: "synB", targetServiceId: "codex-syn-b")
         ]
         let snapshot = QuotaRoutingSnapshot(
             schemaVersion: 1,
@@ -635,7 +646,7 @@ final class CardCollapseTests: XCTestCase {
             staleAfterSeconds: 900,
             sources: RoutingSources(antigravityObservedAt: staleIso, codexSyncedAt: staleIso, codexActiveDetected: true),
             pools: RoutingPools(gemini: geminiPool, claude: claudePool, codex: codexPool),
-            routing: RoutingAdvice(headline: "Opus 充裕(5h未启) · Codex 偏紧可切 #synB", summary: "建议详情", actions: actions, tasks: tasks)
+            routing: RoutingAdvice(headline: "Claude 过剩 · Codex 偏紧建议切 #synB", summary: "优先由 Claude 承接规划与交叉 Review，Codex 降档或切备用号。", actions: actions, tasks: tasks)
         )
 
         let collapsedHost = NSHostingView(rootView: RoutingCardView(
@@ -660,6 +671,7 @@ final class CardCollapseTests: XCTestCase {
 
         XCTAssertLessThan(collapsedHost.fittingSize.height, 48)
         XCTAssertGreaterThan(expandedHost.fittingSize.height, collapsedHost.fittingSize.height)
+        XCTAssertLessThan(expandedHost.fittingSize.height, 155)
         XCTAssertGreaterThan(drawerOpenHost.fittingSize.height, expandedHost.fittingSize.height)
 
         // 全池不可用自动隐藏不占位
@@ -681,12 +693,12 @@ final class CardCollapseTests: XCTestCase {
         let balanceHost = NSHostingView(rootView: BalanceCardBody(info: balanceInfo, accent: Theme.phanRouter, forceExpand: true).frame(width: 300))
         XCTAssertLessThan(balanceHost.fittingSize.height, 420)
 
-        // 渲染 RoutingCard（折叠/展开/抽屉）与 Antigravity 5h 未启动卡用于视觉验证
+        // 渲染 RoutingCard（折叠/展开/抽屉）与 Antigravity 无模型名整数卡用于视觉验证
         let agyClaudeRuntime = ServiceRuntime(
             config: ServiceConfig(id: "antigravity-claude", title: "AGY Claude", accent: "#E88B6B", category: .subscription, fetcher: .antigravityLocal),
-            status: .ok(Usage(plan: "Opus 5.5 独立池", windows: [
+            status: .ok(Usage(plan: nil, windows: [
                 UsageWindow(label: "5 小时", pct: 0, resetAt: nil, kind: .fiveHour),
-                UsageWindow(label: "周", pct: 1, resetAt: now.addingTimeInterval(3 * 86400 + 7 * 3600), kind: .weekly)
+                UsageWindow(label: "周", pct: 9.2, resetAt: now.addingTimeInterval(3 * 86400 + 7 * 3600), kind: .weekly)
             ]), fetchedAt: now)
         )
         let previewStack = VStack(alignment: .leading, spacing: 10) {

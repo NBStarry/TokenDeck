@@ -70,27 +70,27 @@ final class AntigravityQuotaTests: XCTestCase {
         guard case .success(let gemUsage) = geminiFetcher.fetchSync() else {
             return XCTFail("Expected Gemini snapshot to succeed")
         }
-        XCTAssertEqual(gemUsage.plan, "AGY · Neon/Carbon")
+        XCTAssertNil(gemUsage.plan)
         XCTAssertNil(gemUsage.staleMessage)
         XCTAssertNil(gemUsage.neutralNotice)
         XCTAssertEqual(gemUsage.windows.count, 2)
         XCTAssertEqual(gemUsage.windows[0].kind, .fiveHour)
-        XCTAssertEqual(gemUsage.windows[0].pct, 20.1, accuracy: 0.05)
+        XCTAssertEqual(gemUsage.windows[0].pct, 20)
         XCTAssertFalse(gemUsage.windows[0].isUnstartedFiveHour)
         XCTAssertEqual(gemUsage.windows[1].kind, .weekly)
-        XCTAssertEqual(gemUsage.windows[1].pct, 7.7, accuracy: 0.05)
+        XCTAssertEqual(gemUsage.windows[1].pct, 8)
 
         let claudeFetcher = AntigravityQuotaFetcher(serviceID: AntigravityQuotaFetcher.claudeServiceID, snapshotURL: file, now: { now })
         guard case .success(let claUsage) = claudeFetcher.fetchSync() else {
             return XCTFail("Expected Claude snapshot to succeed")
         }
-        XCTAssertEqual(claUsage.plan, "Opus 5.5 独立池")
+        XCTAssertNil(claUsage.plan)
         XCTAssertEqual(claUsage.windows.count, 2)
         XCTAssertEqual(claUsage.windows[0].kind, .fiveHour)
         XCTAssertEqual(claUsage.windows[0].pct, 0)
         XCTAssertNil(claUsage.windows[0].resetAt)
         XCTAssertTrue(claUsage.windows[0].isUnstartedFiveHour)
-        XCTAssertEqual(claUsage.windows[1].pct, 1.1, accuracy: 0.05)
+        XCTAssertEqual(claUsage.windows[1].pct, 1)
 
         // 验证输出与 Relay JSON 均不含任何 email / 顶层账号 key
         let states = [
@@ -228,7 +228,7 @@ final class AntigravityQuotaTests: XCTestCase {
         }
         XCTAssertTrue(usage.windows.isEmpty)
         XCTAssertNotNil(usage.neutralNotice)
-        XCTAssertEqual(usage.plan, "AGY · Neon/Carbon")
+        XCTAssertNil(usage.plan)
     }
 
     func testCorruptedConfigCreatesBackupAndDoesNotOverwriteOriginal() throws {

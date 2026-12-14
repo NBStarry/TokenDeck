@@ -76,13 +76,13 @@ export function tierColor(tier: RoutingTier | string | null | undefined): string
 export function tierLabel(tier: RoutingTier | string | null | undefined): string {
   switch (tier) {
     case 'SURPLUS':
-      return '充裕';
+      return '过剩';
     case 'NORMAL':
       return '正常';
     case 'THROTTLED':
       return '偏紧';
     case 'CRITICAL':
-      return '见底';
+      return '熔断';
     default:
       return '未知';
   }

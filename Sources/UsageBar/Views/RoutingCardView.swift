@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// 主面板顶部的三池实时分流建议卡片（不参与拖拽，状态来自 SSOT QuotaRoutingSnapshot）。
+/// 展开态仅展示紧凑单行三池状态胶囊 + 行动建议 + 可展开 T1–T7 抽屉，不重复显示下方服务卡已有的余量数字。
 struct RoutingCardView: View {
     let snapshot: QuotaRoutingSnapshot
     let collapsed: Bool
@@ -33,54 +34,32 @@ struct RoutingCardView: View {
         self.now = now
     }
 
-    private struct PoolTileItem: Identifiable {
+    private struct PoolStatusItem: Identifiable {
         let id: String
         let name: String
-        let short: String
         let accent: Color
         let pool: RoutingPoolStatus
-        let detailTooltip: String?
     }
 
-    private var poolItems: [PoolTileItem] {
-        let codex = snapshot.pools.codex
-        let codexTooltip: String? = {
-            var parts: [String] = []
-            if let primary = codex.primary {
-                parts.append("主耗 #\(primary.shortId)")
-                if primary.resetCreditsApplicable > 0 {
-                    parts.append("可用重置券 x\(primary.resetCreditsApplicable)")
-                }
-            }
-            if let backup = codex.bestBackup {
-                parts.append("备用 #\(backup.shortId) 周剩\(Self.roundedPercent(backup.remWk))%")
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-        }()
-        return [
-            PoolTileItem(
+    private var poolItems: [PoolStatusItem] {
+        [
+            PoolStatusItem(
                 id: "gemini",
                 name: "Gemini",
-                short: "Gem",
                 accent: Theme.gemini,
-                pool: snapshot.pools.gemini,
-                detailTooltip: nil
+                pool: snapshot.pools.gemini
             ),
-            PoolTileItem(
+            PoolStatusItem(
                 id: "claude",
                 name: "Claude",
-                short: "Cla",
                 accent: Theme.agyClaude,
-                pool: snapshot.pools.claude,
-                detailTooltip: nil
+                pool: snapshot.pools.claude
             ),
-            PoolTileItem(
+            PoolStatusItem(
                 id: "codex",
                 name: "Codex",
-                short: "Cdx",
                 accent: Theme.codex,
-                pool: codex.asPoolStatus,
-                detailTooltip: codexTooltip
+                pool: snapshot.pools.codex.asPoolStatus
             ),
         ]
     }
@@ -90,12 +69,19 @@ struct RoutingCardView: View {
         return "缓存 \(mins)m"
     }
 
+    private var poolStatusSummaryTooltip: String {
+        poolItems.map { item in
+            let word = item.pool.available ? Self.statusWord(for: item.pool.tier) : "未接入"
+            return "\(item.name) \(word)"
+        }.joined(separator: " · ")
+    }
+
     private var hoverTooltip: String {
         let summary = snapshot.routing.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if summary.isEmpty || summary == snapshot.routing.headline {
-            return snapshot.routing.headline
+            return "\(poolStatusSummaryTooltip)\n\(snapshot.routing.headline)"
         }
-        return "\(snapshot.routing.headline)\n\(summary)"
+        return "\(poolStatusSummaryTooltip)\n\(snapshot.routing.headline)\n\(summary)"
     }
 
     var body: some View {
@@ -123,24 +109,19 @@ struct RoutingCardView: View {
         }
     }
 
-    // ─── 折叠态：36pt 单行，整行可点展开 ───
+    // ─── 折叠态：36pt 极简单行（3 个 7pt 状态圆点 + routing.headline） ───
     private var collapsedView: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 5) {
+        HStack(spacing: 7) {
+            HStack(spacing: 4) {
                 ForEach(poolItems) { item in
-                    HStack(spacing: 3) {
-                        Circle()
-                            .fill(Self.dotColor(for: item.pool))
-                            .frame(width: 7, height: 7)
-                        Text(item.short)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(item.pool.available ? Theme.labelGray : Theme.footGray)
-                    }
-                    .opacity(item.pool.available ? 1 : 0.5)
-                    .fixedSize()
+                    Circle()
+                        .fill(Self.dotColor(for: item.pool))
+                        .frame(width: 7, height: 7)
+                        .opacity(item.pool.available ? 1 : 0.45)
                 }
             }
             .fixedSize()
+            .accessibilityLabel(poolStatusSummaryTooltip)
 
             Text(snapshot.routing.headline)
                 .font(.system(size: 11))
@@ -171,11 +152,11 @@ struct RoutingCardView: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    // ─── 展开态：三池磁贴 + 行动建议 + 可展开 T1–T7 抽屉 ───
+    // ─── 展开态：紧凑三池状态胶囊条 + 行动建议行 + 可展开 T1–T7 抽屉 ───
     private var expandedView: some View {
         VStack(alignment: .leading, spacing: 8) {
             expandedHeader
-            poolGrid
+            poolPillStrip
             adviceBar
             if !snapshot.routing.tasks.isEmpty {
                 tasksDrawer
@@ -212,7 +193,7 @@ struct RoutingCardView: View {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(Theme.subGray)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -221,37 +202,33 @@ struct RoutingCardView: View {
         }
     }
 
-    // 三池等宽 3 列磁贴
-    private var poolGrid: some View {
-        HStack(alignment: .top, spacing: 6) {
+    // 紧凑单行三池等宽状态胶囊条（27pt 高：7pt 语义圆点 + 池名 + 状态短词）
+    private var poolPillStrip: some View {
+        HStack(spacing: 6) {
             ForEach(poolItems) { item in
-                poolTile(item)
+                poolStatusPill(item)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
-    private func poolTile(_ item: PoolTileItem) -> some View {
+    private func poolStatusPill(_ item: PoolStatusItem) -> some View {
         if !item.pool.available {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color(hex: "#58585E"))
-                        .frame(width: 7, height: 7)
-                    Text(item.name)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(Theme.footGray)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Text("未接入")
-                    .font(.system(size: 10.5))
+            HStack(spacing: 3) {
+                Text(item.name)
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(Theme.footGray)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 2)
+                Text("未接入")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(Theme.footGray)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 27, maxHeight: 27)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.white.opacity(0.02))
@@ -263,68 +240,50 @@ struct RoutingCardView: View {
                             )
                     )
             )
+            .help("\(item.name) 未接入")
         } else {
             let tierColor = Theme.tierColor(item.pool.tier)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(tierColor)
-                        .frame(width: 7, height: 7)
-                    Text(item.name)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(item.accent)
-                        .lineLimit(1)
-                }
-
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(item.pool.tier.displayLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(tierColor)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let pace = Self.formatPace(item.pool.paceRatio) {
-                        Text(pace)
-                            .font(.system(size: 9.5).monospacedDigit())
-                            .foregroundColor(Theme.subGray)
-                            .lineLimit(1)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(Self.formatFiveHourText(item.pool))
-                        .font(.system(size: 9.5).monospacedDigit())
-                        .foregroundColor(item.pool.unstarted5h || item.pool.rem5h == nil ? Theme.footGray : Theme.labelGray)
-                        .lineLimit(1)
-                    Text(Self.formatWeeklyText(item.pool))
-                        .font(.system(size: 9.5).monospacedDigit())
-                        .foregroundColor(item.pool.remWk == nil ? Theme.footGray : Theme.labelGray)
-                        .lineLimit(1)
-                }
+            let word = Self.statusWord(for: item.pool.tier)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(tierColor)
+                    .frame(width: 7, height: 7)
+                Text(item.name)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(item.accent)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(word)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(tierColor)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 27, maxHeight: 27)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.white.opacity(0.04))
+                    .fill(Color.white.opacity(0.045))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Color.white.opacity(0.08), lineWidth: 1)
                     )
             )
-            .help(item.detailTooltip ?? "\(item.name) · \(item.pool.tier.displayLabel)")
+            .help("\(item.name) · \(word)")
         }
     }
 
-    // 行动建议条 + 本机已存账号一键切号按钮
+    // 简洁行动建议行 + 本机健康备用号一键切换按钮
     private var adviceBar: some View {
         let switchableActions = snapshot.routing.actions.filter { action in
             guard let targetID = action.targetServiceId, !targetID.isEmpty else { return false }
             return canSwitchAccount(targetID)
         }
         let passiveActions = snapshot.routing.actions.filter { action in
-            guard let targetID = action.targetServiceId, !targetID.isEmpty else { return true }
-            return !canSwitchAccount(targetID)
+            guard action.label != snapshot.routing.headline else { return false }
+            if let targetID = action.targetServiceId, !targetID.isEmpty {
+                return !canSwitchAccount(targetID)
+            }
+            return true
         }
 
         return VStack(alignment: .leading, spacing: 5) {
@@ -526,26 +485,15 @@ struct RoutingCardView: View {
             .fixedSize()
     }
 
-    // ─── 纯函数格式化（方便单测覆盖） ───
-    static func roundedPercent(_ value: Double) -> Int {
-        guard value.isFinite else { return 0 }
-        return Int(min(100, max(0, value)).rounded())
-    }
-
-    static func formatFiveHourText(_ pool: RoutingPoolStatus) -> String {
-        if pool.unstarted5h { return "5h未启" }
-        guard let rem = pool.rem5h, rem.isFinite else { return "5h --" }
-        return "5h剩\(roundedPercent(rem))%"
-    }
-
-    static func formatWeeklyText(_ pool: RoutingPoolStatus) -> String {
-        guard let rem = pool.remWk, rem.isFinite else { return "周 --" }
-        return "周剩\(roundedPercent(rem))%"
-    }
-
-    static func formatPace(_ paceRatio: Double?) -> String? {
-        guard let paceRatio, paceRatio.isFinite else { return nil }
-        return String(format: "%.1fx", paceRatio)
+    // ─── 纯函数辅助（方便单测覆盖） ───
+    static func statusWord(for tier: QuotaTier) -> String {
+        switch tier {
+        case .surplus:   return "过剩"
+        case .normal:    return "正常"
+        case .throttled: return "偏紧"
+        case .critical:  return "熔断"
+        case .unknown:   return "未接入"
+        }
     }
 
     static func dotColor(for pool: RoutingPoolStatus) -> Color {

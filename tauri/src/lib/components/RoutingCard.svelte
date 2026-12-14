@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PoolStatus, RoutingPoolKey, RoutingSnapshot } from '$lib/types';
-  import { THEME_COLORS, tierColor, tierLabel } from '$lib/theme';
+  import { tierColor, tierLabel } from '$lib/theme';
 
   interface Props {
     routing: RoutingSnapshot | null;
@@ -24,6 +24,7 @@
   function toggleDrawer() {
     drawerOverride = !drawerOpen;
   }
+
   let liveNow = $state(Date.now());
 
   $effect(() => {
@@ -43,20 +44,6 @@
         routing.pools.claude.available ||
         routing.pools.codex.available)
   );
-
-  function clampPct(v: number): number {
-    return Math.min(100, Math.max(0, v));
-  }
-
-  function formatRemaining(v: number | null | undefined, prefix: string): string | null {
-    if (v == null || !Number.isFinite(v)) return null;
-    return `${prefix}剩${Math.round(clampPct(v))}%`;
-  }
-
-  function formatPace(v: number | null | undefined): string | null {
-    if (v == null || !Number.isFinite(v)) return null;
-    return `${v.toFixed(1)}x`;
-  }
 
   function dotColor(pool: PoolStatus): string {
     if (!pool.available) return '#58585E';
@@ -91,40 +78,26 @@
     return `缓存 ${mins}m`;
   });
 
-  interface PoolTileItem {
+  interface PoolPillItem {
     key: RoutingPoolKey;
     name: string;
-    short: string;
-    accent: string;
     pool: PoolStatus;
   }
 
-  const poolItems = $derived.by((): PoolTileItem[] => {
+  const poolItems = $derived.by((): PoolPillItem[] => {
     if (!routing) return [];
     return [
-      {
-        key: 'gemini',
-        name: 'Gemini',
-        short: 'Gem',
-        accent: THEME_COLORS.gemini,
-        pool: routing.pools.gemini,
-      },
-      {
-        key: 'claude',
-        name: 'Claude',
-        short: 'Cla',
-        accent: THEME_COLORS.agyClaude,
-        pool: routing.pools.claude,
-      },
-      {
-        key: 'codex',
-        name: 'Codex',
-        short: 'Cdx',
-        accent: THEME_COLORS.codex,
-        pool: routing.pools.codex,
-      },
+      { key: 'gemini', name: 'Gemini', pool: routing.pools.gemini },
+      { key: 'claude', name: 'Claude', pool: routing.pools.claude },
+      { key: 'codex', name: 'Codex', pool: routing.pools.codex },
     ];
   });
+
+  const collapsedPoolsTitle = $derived(
+    poolItems
+      .map((item) => `${item.name} ${item.pool.available ? tierLabel(item.pool.tier) : '未接入'}`)
+      .join(' · ')
+  );
 
   function poolByKey(key: RoutingPoolKey): PoolStatus | null {
     if (!routing) return null;
@@ -132,7 +105,11 @@
   }
 
   const bestBackup = $derived(routing?.pools.codex.bestBackup ?? null);
-  const codexPrimary = $derived(routing?.pools.codex.primary ?? null);
+  const codexNeedsBackupHint = $derived(
+    routing != null &&
+      routing.pools.codex.available &&
+      (routing.pools.codex.tier === 'THROTTLED' || routing.pools.codex.tier === 'CRITICAL')
+  );
 
   const actionsMentionBackup = $derived.by(() => {
     if (!routing || !bestBackup) return false;
@@ -142,18 +119,6 @@
         a.label.includes(bestBackup.shortId)
     );
   });
-
-  function formatActionText(label: string, targetShortId: string | null): string {
-    if (
-      targetShortId &&
-      bestBackup &&
-      targetShortId === bestBackup.shortId &&
-      !label.includes('%')
-    ) {
-      return `${label}（周剩${Math.round(clampPct(bestBackup.remWk))}%）`;
-    }
-    return label;
-  }
 
   function handleToggleCollapse() {
     onToggleCollapse?.(!collapsed);
@@ -175,7 +140,7 @@
 {#if routing && hasAnyPool}
   <section class="routing-card" class:collapsed aria-label="智能分流建议">
     {#if collapsed}
-      <!-- 折叠态: 36px 单行摘要, 整行可点展开 -->
+      <!-- 折叠态: 36px 极简单行摘要（3 个状态点 + headline） -->
       <div
         class="collapsed-row"
         role="button"
@@ -183,16 +148,14 @@
         onclick={handleToggleCollapse}
         onkeydown={handleHeaderKeydown}
       >
-        <div class="mini-pools" aria-label="三池水位">
+        <div class="mini-dots" title={collapsedPoolsTitle} aria-label={collapsedPoolsTitle}>
           {#each poolItems as item (item.key)}
-            <span class="mini-pool" class:muted={!item.pool.available}>
-              <span
-                class="status-dot"
-                style="background-color: {dotColor(item.pool)};"
-                aria-hidden="true"
-              ></span>
-              <span class="mini-label">{item.short}</span>
-            </span>
+            <span
+              class="status-dot"
+              class:muted-dot={!item.pool.available}
+              style="background-color: {dotColor(item.pool)};"
+              aria-hidden="true"
+            ></span>
           {/each}
         </div>
         <span class="collapsed-headline" title={routing.routing.headline}>
@@ -234,78 +197,44 @@
         >⌃</button>
       </div>
 
-      <!-- 三池等宽磁贴 -->
-      <div class="pool-grid">
+      <!-- 紧凑单行三池状态胶囊条（不重复展示余量百分比/节奏） -->
+      <div class="pool-strip">
         {#each poolItems as item (item.key)}
           {#if !item.pool.available}
-            <div class="pool-tile unavailable">
-              <div class="tile-head">
-                <span class="status-dot" style="background-color: #58585E;" aria-hidden="true"></span>
-                <span class="tile-name muted-name">{item.name}</span>
-              </div>
-              <span class="unconnected-label">未接入</span>
+            <div class="pool-pill unavailable">
+              <span class="pill-name muted-name">{item.name}</span>
+              <span class="pill-state muted-state">未接入</span>
             </div>
           {:else}
             {@const tColor = tierColor(item.pool.tier)}
-            {@const rem5hText = formatRemaining(item.pool.rem5h, '5h')}
-            {@const remWkText = formatRemaining(item.pool.remWk, '周')}
-            {@const paceText = formatPace(item.pool.paceRatio)}
-            <div class="pool-tile" style="--tier-color: {tColor};">
-              <div class="tile-head">
-                <span class="status-dot" style="background-color: {tColor};" aria-hidden="true"></span>
-                <span class="tile-name" style="color: {item.accent};">{item.name}</span>
-              </div>
-              <div class="tile-tier-row">
-                <span class="tier-word" style="color: {tColor};">{tierLabel(item.pool.tier)}</span>
-                {#if paceText}
-                  <span class="pace-ratio tabular">{paceText}</span>
-                {/if}
-              </div>
-              <div class="tile-metrics tabular">
-                {#if item.pool.unstarted5h}
-                  <span class="metric-muted">5h未启</span>
-                {:else if rem5hText}
-                  <span class="metric-val">{rem5hText}</span>
-                {:else}
-                  <span class="metric-muted">5h --</span>
-                {/if}
-                {#if remWkText}
-                  <span class="metric-val">{remWkText}</span>
-                {:else}
-                  <span class="metric-muted">周 --</span>
-                {/if}
-              </div>
-              {#if item.key === 'codex' && codexPrimary}
-                <div class="tile-codex-meta tabular">
-                  #{codexPrimary.shortId}{#if codexPrimary.resetCreditsApplicable > 0} · 券×{codexPrimary.resetCreditsApplicable}{/if}
-                </div>
-              {/if}
+            <div class="pool-pill">
+              <span
+                class="status-dot"
+                style="background-color: {tColor};"
+                aria-hidden="true"
+              ></span>
+              <span class="pill-name">{item.name}</span>
+              <span class="pill-state" style="color: {tColor};">{tierLabel(item.pool.tier)}</span>
             </div>
           {/if}
         {/each}
       </div>
 
-      <!-- 行动建议区（纯只读，不提供 macOS 本地切号按钮） -->
+      <!-- 简洁只读行动建议行（无 macOS 本地切号按钮） -->
       <div class="advice-box">
         <div class="advice-headline">{routing.routing.headline}</div>
-        {#if routing.routing.summary && routing.routing.summary !== routing.routing.headline}
-          <div class="advice-summary">{routing.routing.summary}</div>
-        {/if}
-
-        {#if routing.routing.actions.length > 0 || bestBackup}
+        {#if routing.routing.actions.length > 0 || (codexNeedsBackupHint && bestBackup && !actionsMentionBackup)}
           <div class="advice-items">
             {#each routing.routing.actions as action, idx (`${action.kind}-${action.targetShortId ?? idx}`)}
               <span class="advice-chip">
                 <span class="chip-dot" aria-hidden="true"></span>
-                <span class="tabular">{formatActionText(action.label, action.targetShortId)}</span>
+                <span>{action.label}</span>
               </span>
             {/each}
-            {#if bestBackup && !actionsMentionBackup}
+            {#if codexNeedsBackupHint && bestBackup && !actionsMentionBackup}
               <span class="advice-chip backup-chip">
                 <span class="chip-dot backup-dot" aria-hidden="true"></span>
-                <span class="tabular">
-                  备用号 #{bestBackup.shortId} · 周剩{Math.round(clampPct(bestBackup.remWk))}%
-                </span>
+                <span>建议在 Mac 切备用号 #{bestBackup.shortId}</span>
               </span>
             {/if}
           </div>
@@ -361,8 +290,8 @@
 .routing-card {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 11px 14px;
   background: rgba(28, 28, 30, 0.92);
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -377,33 +306,17 @@
 .collapsed-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 28px;
   cursor: pointer;
   user-select: none;
 }
 
-.mini-pools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.mini-pool {
+.mini-dots {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-}
-
-.mini-pool.muted {
-  opacity: 0.45;
-}
-
-.mini-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: #D8D8DA;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .status-dot {
@@ -412,6 +325,10 @@
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
+}
+
+.muted-dot {
+  opacity: 0.45;
 }
 
 .collapsed-headline {
@@ -485,104 +402,59 @@
   border-radius: 6px;
 }
 
-/* 三池等宽磁贴 */
-.pool-grid {
+/* 紧凑单行三池状态胶囊条 */
+.pool-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  gap: 6px;
 }
 
-.pool-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 8px 7px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  min-width: 0;
-}
-
-.pool-tile.unavailable {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px dashed rgba(255, 255, 255, 0.16);
-  justify-content: space-between;
-}
-
-.tile-head {
+.pool-pill {
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 4px;
+  min-height: 27px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   min-width: 0;
 }
 
-.tile-name {
+.pool-pill.unavailable {
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+}
+
+.pill-name {
   font-size: 11px;
   font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.muted-name {
-  color: #86868B;
-}
-
-.unconnected-label {
-  font-size: 11px;
-  color: #86868B;
-  margin-top: 6px;
-}
-
-.tile-tier-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px;
-}
-
-.tier-word {
-  font-size: 11px;
+.pill-state {
+  font-size: 10.5px;
   font-weight: 600;
-}
-
-.pace-ratio {
-  font-size: 10px;
-  color: #8E8E93;
-}
-
-.tile-metrics {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin-top: 1px;
-  font-size: 10px;
-  line-height: 1.35;
-}
-
-.metric-val {
-  color: #D8D8DA;
-}
-
-.metric-muted {
-  color: #86868B;
-}
-
-.tile-codex-meta {
-  font-size: 9.5px;
-  color: #86868B;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
+  flex-shrink: 0;
 }
 
-/* 行动建议区（纯只读） */
+.muted-name,
+.muted-state {
+  color: #86868B;
+  font-weight: 500;
+}
+
+/* 简洁只读行动建议行 */
 .advice-box {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 9px;
+  padding: 6px 9px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.035);
   border: 1px solid rgba(255, 255, 255, 0.07);
@@ -590,14 +462,8 @@
 
 .advice-headline {
   font-size: 11px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.94);
-  line-height: 1.4;
-}
-
-.advice-summary {
-  font-size: 10.5px;
-  color: #C7C7CC;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
   line-height: 1.4;
 }
 
@@ -605,7 +471,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 1px;
 }
 
 .advice-chip {
@@ -642,7 +507,7 @@
 /* T1-T7 任务分流抽屉 */
 .drawer {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding-top: 6px;
+  padding-top: 5px;
 }
 
 .drawer-toggle {

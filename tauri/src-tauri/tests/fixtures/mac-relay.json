@@ -192,7 +192,7 @@
         "kind": "ok",
         "fetchedAt": "2030-01-01T00:00:00Z",
         "usage": {
-          "plan": "AGY · Neon/Carbon",
+          "plan": null,
           "windows": [
             {
               "label": "5 小时",
@@ -220,7 +220,7 @@
         "kind": "ok",
         "fetchedAt": "2030-01-01T00:00:00Z",
         "usage": {
-          "plan": "Opus 5.5 独立池",
+          "plan": null,
           "windows": [
             {
               "label": "5 小时",
@@ -306,12 +306,12 @@
       }
     },
     "routing": {
-      "headline": "Opus 5.5 独立池充裕，优先分流架构/评审",
-      "summary": "Claude 池 SURPLUS 且 5h 未启，Codex 主号偏紧建议降 effort 或切备用 #synB。",
+      "headline": "Claude 池充裕，优先分流规划/评审",
+      "summary": "Claude 池充裕且 5h 未启，Codex 偏紧建议降 effort 或切备用 #synB。",
       "actions": [
         {
           "kind": "switch_codex_backup",
-          "label": "切换 Codex 备用号 #synB (周剩 88%)",
+          "label": "切换 Codex 备用号 #synB",
           "targetShortId": "synB",
           "targetServiceId": "codex-synthetic-b"
         }

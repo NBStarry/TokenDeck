@@ -11,8 +11,8 @@ enum QuotaTier: String, Codable, Equatable, Sendable {
 
     var displayLabel: String {
         switch self {
-        case .surplus: return "充裕"
-        case .normal: return "健康"
+        case .surplus: return "过剩"
+        case .normal: return "正常"
         case .throttled: return "偏紧"
         case .critical: return "熔断"
         case .unknown: return "未接入"
@@ -1030,48 +1030,50 @@ enum QuotaRouter {
         let rc = x.primary?.resetCreditsApplicable ?? 0
 
         if x.tier == .critical {
-            if let b = backup { return "Codex 熔断 · 建议切 #\(b.shortId)" }
-            if rc > 0 { return "Codex 熔断 · 可用重置券 x\(rc)" }
-            return "Codex 熔断 · 暂停派单并溢出"
+            if let b = backup { return "Codex 熔断：建议切至备用号 #\(b.shortId)" }
+            if rc > 0 { return "Codex 熔断：建议启用重置券" }
+            return "Codex 熔断：暂停派单并溢出"
         }
         if g.tier == .critical {
-            return "Gemini 熔断 · 新任务转 Opus/Codex"
+            return "Gemini 熔断：新任务溢出至 Claude / Codex"
         }
         if c.tier == .critical {
-            return "Claude 熔断 · 改走 Gemini/Codex"
+            return "Claude 熔断：架构与审查切回 Gemini / Codex"
         }
         if c.tier == .surplus && x.tier == .throttled {
-            if let b = backup { return "Opus 充裕 · Codex 偏紧可切 #\(b.shortId)" }
-            return "Opus 充裕 · Codex 偏紧降档分流"
+            if let b = backup { return "Claude 过剩 · Codex 偏紧：建议分流或切 #\(b.shortId)" }
+            return "Claude 过剩 · Codex 偏紧：建议降档并分流"
         }
         if c.tier == .surplus && g.tier == .throttled {
-            return "Opus 充裕 · Gemini 偏紧禁 Carbon"
+            return "Claude 过剩 · Gemini 偏紧：优先分流至 Claude"
         }
         if c.tier == .surplus {
-            return c.unstarted5h ? "Opus 充裕(5h未启) · 优先架构/审查" : "Opus 充裕 · 优先架构/重构/审查"
+            return c.unstarted5h
+                ? "Claude 过剩：优先承接规划/架构/重构与交叉 Review（可预热 5h 窗）"
+                : "Claude 过剩：优先承接规划/架构/重构与交叉 Review"
         }
         if g.tier == .surplus && x.tier == .throttled {
-            if let b = backup { return "Gemini 充裕 · Codex 偏紧可切 #\(b.shortId)" }
-            return "Gemini 充裕 · Codex 偏紧降档分流"
+            if let b = backup { return "Gemini 过剩 · Codex 偏紧：建议分流或切 #\(b.shortId)" }
+            return "Gemini 过剩 · Codex 偏紧：建议降档并分流"
         }
         if g.tier == .surplus {
-            return "Gemini 充裕 · 视觉/大仓可拉满"
+            return "Gemini 过剩：优先承接视觉/大仓调研与常规任务"
         }
         if x.tier == .throttled {
-            if let b = backup { return "Codex 偏紧 · 降档或切 #\(b.shortId)" }
-            if rc > 0 { return "Codex 偏紧 · 降档或用券 x\(rc)" }
-            return "Codex 偏紧 · 降档并分流非独占"
+            if let b = backup { return "Codex 偏紧：建议降档或切至备用号 #\(b.shortId)" }
+            if rc > 0 { return "Codex 偏紧：建议降档或启用重置券" }
+            return "Codex 偏紧：建议降档并分流非独占任务"
         }
         if g.tier == .throttled {
-            return "Gemini 偏紧 · 禁开 Carbon 降档"
+            return "Gemini 偏紧：建议降档并将复杂任务分流至 Claude"
         }
         if c.tier == .throttled {
-            return "Claude 偏紧 · Opus 降 med"
+            return "Claude 偏紧：建议降档，仅留高密度规划与审查"
         }
         if x.tier == .surplus {
-            return "Codex 充裕 · 核心开发可拉满"
+            return "Codex 过剩：优先承接核心工程开发与跑测闭环"
         }
-        return "三池健康 · 按基线分工"
+        return "三池健康：按默认分工执行"
     }
 
     private static func buildSummary(
@@ -1087,48 +1089,46 @@ enum QuotaRouter {
 
         if c.tier == .surplus {
             let prewarm = c.unstarted5h ? "（可先发 1 轮预热 5h 窗）" : ""
-            tips.append("Opus 5.5 独立池充裕\(prewarm)，优先承接规划/架构/大仓重构/交叉 Review")
+            tips.append("Claude 独立池过剩\(prewarm)，优先承接规划/架构/大仓重构与交叉 Review")
         }
         if g.tier == .surplus {
-            tips.append("Gemini 池充裕，视觉 UI/大上下文调研可用 Neon(xhigh)，疑难按需升级 Carbon")
+            tips.append("Gemini 池过剩，优先承接视觉 UI、大上下文调研与常规任务")
         }
         if x.tier == .surplus {
-            tips.append("Codex 池充裕，核心工程开发与跑测闭环可拉满 Astra(xhigh)")
+            tips.append("Codex 池过剩，优先承接核心工程开发与跑测闭环")
         }
 
         if x.tier == .throttled || x.tier == .critical {
             let rc = x.primary?.resetCreditsApplicable ?? 0
             let backupNote: String
             if let b = x.bestBackup {
-                backupNote = "，或切备用号 #\(b.shortId)（周剩 \(Int(b.remWk.rounded()))%）"
+                backupNote = "，或切至备用号 #\(b.shortId)"
             } else if rc > 0 {
-                backupNote = "，或启用重置券 x\(rc)"
+                backupNote = "，或启用重置券"
             } else {
                 backupNote = ""
             }
             if x.tier == .critical {
-                tips.append("Codex 主号熔断，暂停派单并溢出至 Opus/Neon\(backupNote)")
+                tips.append("Codex 主号熔断，暂停派单并溢出至 Claude / Gemini\(backupNote)")
             } else {
-                tips.append("Codex 主号偏紧，Astra 降一档 effort，非独占重活分流至 Opus/Neon\(backupNote)")
+                tips.append("Codex 主号偏紧，建议降一档 effort，非独占重活分流至 Claude / Gemini\(backupNote)")
             }
         }
 
         if g.tier == .critical {
-            tips.append("Gemini 池熔断，停开新任务，前端/调研溢出至 Opus 5.5 或 Codex")
+            tips.append("Gemini 池熔断，停开新任务，前端与调研溢出至 Claude 或 Codex")
         } else if g.tier == .throttled {
-            tips.append("Gemini 池偏紧，禁开 Carbon、Neon 降 med，复杂组件/规划溢出至 Opus 5.5")
+            tips.append("Gemini 池偏紧，建议降档并将复杂组件/规划溢出至 Claude")
         }
 
         if c.tier == .critical {
-            tips.append("Claude 池熔断，架构/Review 切回 Gemini 或 Codex")
+            tips.append("Claude 池熔断，架构与审查切回 Gemini 或 Codex")
         } else if c.tier == .throttled {
-            tips.append("Claude 池偏紧，Opus 降 med，仅留高密度规划/审查")
+            tips.append("Claude 池偏紧，建议降档，仅留高密度规划与审查")
         }
 
         if tips.isEmpty {
-            tips.append("三池健康，按基线分工：非 UI 核心走 DSH(Astra)、规划/交叉审走 Opus 5.5、UI/大上下文/日常走 Neon(high)")
-        } else if g.tier == .normal {
-            tips.append("Gemini 池默认 Neon(high)，Carbon 仅限卡死升级")
+            tips.append("三池健康，按默认分工执行：核心开发走 Codex、规划与交叉审查走 Claude、UI 与大仓调研走 Gemini")
         }
 
         return tips.joined(separator: "；") + "。"
@@ -1145,20 +1145,20 @@ enum QuotaRouter {
             if let backup = x.bestBackup {
                 actions.append(RoutingAction(
                     kind: "switch_codex_backup",
-                    label: "切备用号 #\(backup.shortId)（周剩 \(Int(backup.remWk.rounded()))%）",
+                    label: "切至备用号 #\(backup.shortId)",
                     targetShortId: backup.shortId,
                     targetServiceId: backup.serviceId
                 ))
             } else if let rc = x.primary?.resetCreditsApplicable, rc > 0 {
                 actions.append(RoutingAction(
                     kind: "use_reset_credit",
-                    label: "主号可用重置券 x\(rc)"
+                    label: "主号可启用重置券"
                 ))
             }
             if x.tier == .throttled {
                 actions.append(RoutingAction(
                     kind: "reduce_codex_effort",
-                    label: "Codex 降一档 effort（high → med）"
+                    label: "Codex 建议降一档 effort（high → med）"
                 ))
             }
         }
@@ -1166,26 +1166,26 @@ enum QuotaRouter {
         if c.tier == .surplus && c.unstarted5h {
             actions.append(RoutingAction(
                 kind: "prewarm_claude_5h",
-                label: "Opus 5h 窗未启动，可先派 1 轮规划/审查预热"
+                label: "Claude 5h 窗未启动，可先派 1 轮规划/审查预热"
             ))
         }
 
         if g.tier == .throttled {
             actions.append(RoutingAction(
                 kind: "disable_carbon",
-                label: "Gemini 偏紧，禁开 Carbon 并降档 Neon"
+                label: "Gemini 偏紧，建议降档并控制重型推理"
             ))
         } else if g.tier == .critical {
             actions.append(RoutingAction(
                 kind: "overflow_gemini",
-                label: "Gemini 熔断，新任务溢出至 Opus 5.5 / Codex"
+                label: "Gemini 熔断，新任务溢出至 Claude / Codex"
             ))
         }
 
         if c.tier == .critical {
             actions.append(RoutingAction(
                 kind: "overflow_claude",
-                label: "Claude 熔断，架构/审查切回 Gemini / Codex"
+                label: "Claude 熔断，架构与审查切回 Gemini / Codex"
             ))
         }
 

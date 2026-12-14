@@ -224,7 +224,7 @@ struct ServiceCardView: View {
             }
             return CollapsedQuotaBrief(
                 label: w.kind == .fiveHour ? "5时" : "周",
-                valueText: w.pct.isFinite ? Self.percentLabel(min(100, max(0, w.pct))) : "比例不可用",
+                valueText: w.pct.isFinite ? Self.integerPercentLabel(w.pct) : "比例不可用",
                 valueColor: w.pct.isFinite ? Theme.barColor(w.pct) : Theme.subGray
             )
         }
@@ -232,6 +232,12 @@ struct ServiceCardView: View {
 
     static func percentLabel(_ percent: Double) -> String {
         percent.formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
+    /// 订阅窗口统一按四舍五入整数百分比展示（无小数位）。
+    static func integerPercentLabel(_ percent: Double) -> String {
+        let clamped = min(100, max(0, percent.isFinite ? percent : 0))
+        return "\(Int(clamped.rounded()))%"
     }
 
     private var warning: String? {
@@ -326,7 +332,7 @@ struct ServiceCardView: View {
             if window.isUnstartedFiveHour {
                 return [part("5时 "), part("未启", color: Theme.subGray, weight: .medium)]
             }
-            return [part(window.label + " "), part(number(min(100, max(0, window.pct))) + "%",
+            return [part(window.label + " "), part(window.pct.isFinite ? Self.integerPercentLabel(window.pct) : "比例不可用",
                 color: window.pct.isFinite ? Theme.barColor(window.pct) : Theme.subGray, weight: .semibold)]
         }
         return joined(groups, separator: " / ")
@@ -364,6 +370,8 @@ struct ServiceCardView: View {
     }
 
     private var currentPlan: String? {
+        // Antigravity 卡片不展示模型名（如 Neon/Carbon）
+        if runtime.config.fetcher == .antigravityLocal { return nil }
         switch runtime.status {
         case .ok(let u, _): return u.plan
         case .stale(let u, _, _): return u.plan
@@ -458,7 +466,7 @@ struct ServiceCardView: View {
                                 .foregroundColor(Theme.subGray)
                                 .fixedSize()
                         } else {
-                            Text("已用 " + Self.percentLabel(pct))
+                            Text("已用 " + Self.integerPercentLabel(pct))
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .foregroundColor(Theme.barColor(pct)).fixedSize()
                         }

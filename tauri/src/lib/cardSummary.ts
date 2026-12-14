@@ -127,10 +127,10 @@ function usageSegments(
         tabular: false,
       };
     }
-    const pct = Math.min(100, Math.max(0, w.pct));
+    const pct = Number.isFinite(w.pct) ? Math.round(Math.min(100, Math.max(0, w.pct))) : 0;
     return {
       label,
-      value: `${formatNumber(pct)}%`,
+      value: `${pct}%`,
       color: barColor(pct),
       tabular: true,
     };

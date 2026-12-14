@@ -7,7 +7,7 @@
   }
   let { pct, unstarted = false }: Props = $props();
 
-  const clamped = $derived(Math.min(100, Math.max(0, pct)));
+  const clamped = $derived(Number.isFinite(pct) ? Math.round(Math.min(100, Math.max(0, pct))) : 0);
   const fill = $derived(barColor(clamped));
 </script>
 

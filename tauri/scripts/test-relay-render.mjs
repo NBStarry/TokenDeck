@@ -153,7 +153,7 @@ try {
   delete legacyCodex.status.usage.codexCredits;
   assert.match(render(Card, { props: { snapshot: legacyCodex } }).body, /暂不可用/);
 
-  // ---- Antigravity dual cards + 5h unstarted state ----
+  // ---- Antigravity dual cards + 5h unstarted state + integer pct + no model-name plan ----
   const agyGemini = byId('antigravity-gemini');
   const agyClaude = byId('antigravity-claude');
 
@@ -164,6 +164,21 @@ try {
   const htmlAgyGemini = render(Card, { props: { snapshot: agyGemini } }).body;
   assert.match(htmlAgyGemini, /Gemini/);
   assert.match(htmlAgyGemini, /#669DF6/i);
+  assert.doesNotMatch(htmlAgyGemini, /Neon|Carbon|plan-badge/);
+
+  // Even if legacy payload carries a model-name plan or fractional pct, Antigravity card omits model name & rounds to integer %
+  const legacyFractionalAgy = structuredClone(agyGemini);
+  legacyFractionalAgy.status.usage.plan = 'AGY · Neon/Carbon';
+  legacyFractionalAgy.status.usage.windows = [
+    { label: '5 小时', pct: 9.2, resetAt: '2030-01-01T04:00:00Z' },
+    { label: '周', pct: 10.6, resetAt: '2030-01-06T12:00:00Z' },
+  ];
+  const htmlLegacyAgy = render(Card, { props: { snapshot: legacyFractionalAgy } }).body;
+  assert.doesNotMatch(htmlLegacyAgy, /Neon|Carbon|plan-badge/);
+  assert.match(htmlLegacyAgy, />9%</);
+  assert.match(htmlLegacyAgy, />11%</);
+  assert.doesNotMatch(htmlLegacyAgy, /9\.2%|10\.6%/);
+  assert.equal(cardSummary(legacyFractionalAgy.status, display), '5时 9% | 周 11%');
 
   const htmlAgyClaude = render(Card, { props: { snapshot: agyClaude } }).body;
   assert.match(htmlAgyClaude, /AGY Claude/);
@@ -171,6 +186,7 @@ try {
   assert.match(htmlAgyClaude, /未启动/);
   assert.match(htmlAgyClaude, /unstarted/);
   assert.match(htmlAgyClaude, /首次请求后启动 5 小时计时窗口/);
+  assert.doesNotMatch(htmlAgyClaude, /Opus|Neon|Carbon|plan-badge/);
 
   // Collapsed Antigravity Claude shows "5时 未启" + vertical pipe separator + brand-colored title
   const htmlAgyClaudeCollapsed = render(Card, {
@@ -256,7 +272,7 @@ try {
   assert.equal(resetCountdown('2030-01-01T03:15:00Z', baseNow), '重置 3h 15m 后');
   assert.equal(resetCountdown('2030-01-01T00:45:00Z', baseNow), '重置 45m 后');
 
-  // ---- RoutingCard rendering (from fixture.routing) ----
+  // ---- RoutingCard rendering (compact 3-pool status pills, no duplicate remaining %) ----
   assert.ok(fixture.routing, 'fixture must include synthetic routing snapshot');
   const sampleRouting = fixture.routing;
   const backup = sampleRouting.pools.codex.bestBackup;
@@ -266,21 +282,19 @@ try {
     props: { routing: sampleRouting, collapsed: false, nowMs: baseNow },
   }).body;
   assert.match(htmlRoutingExpanded, /智能分流/);
-  assert.match(htmlRoutingExpanded, /5h剩\d+%/);
-  assert.match(htmlRoutingExpanded, /周剩\d+%/);
-  assert.match(htmlRoutingExpanded, /5h未启/);
+  assert.match(htmlRoutingExpanded, /Gemini/);
+  assert.match(htmlRoutingExpanded, /正常/);
+  assert.match(htmlRoutingExpanded, /Claude/);
+  assert.match(htmlRoutingExpanded, /过剩/);
+  assert.match(htmlRoutingExpanded, /Codex/);
+  assert.match(htmlRoutingExpanded, /偏紧/);
   assert.ok(htmlRoutingExpanded.includes(backup.shortId), `expected backup shortId ${backup.shortId}`);
-  assert.ok(
-    htmlRoutingExpanded.includes(`${Math.round(backup.remWk)}%`),
-    `expected backup remWk ${Math.round(backup.remWk)}%`
-  );
+  // Compact pills must NOT repeat quota percentages, unstarted labels, pace ratios, or credit counts
+  assert.doesNotMatch(htmlRoutingExpanded, /5h剩|周剩|5h未启|券×|0\.37x|0\.98x|88%/);
   // Pure read-only: NO macOS local switch button
   assert.doesNotMatch(htmlRoutingExpanded, /<button[^>]*>[^<]*切\s*#/);
   // No status emoji
   assert.doesNotMatch(htmlRoutingExpanded, /[🟢🔵🟡🔴]/);
-  // Every percentage in pool tiles explicitly carries "剩"
-  assert.doesNotMatch(htmlRoutingExpanded, /5h\s*\d+%/);
-  assert.doesNotMatch(htmlRoutingExpanded, /周\s*\d+%/);
   // Drawer collapsed by default
   assert.match(htmlRoutingExpanded, /aria-expanded="false"/);
 
@@ -293,9 +307,8 @@ try {
   const htmlRoutingCollapsed = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: true, nowMs: baseNow },
   }).body;
-  assert.match(htmlRoutingCollapsed, /Gem/);
-  assert.match(htmlRoutingCollapsed, /Cla/);
-  assert.match(htmlRoutingCollapsed, /Cdx/);
+  assert.ok(htmlRoutingCollapsed.includes(sampleRouting.routing.headline));
+  assert.match(htmlRoutingCollapsed, /status-dot/);
   assert.match(htmlRoutingCollapsed, /aria-expanded="false"/);
   assert.doesNotMatch(htmlRoutingCollapsed, /[🟢🔵🟡🔴]/);
 

@@ -63,12 +63,9 @@ struct AntigravityQuotaFetcher: UsageFetcher, Sendable {
         }
     }
 
-    static func planTitle(for serviceID: String) -> String {
-        switch serviceID {
-        case geminiServiceID: return "AGY · Neon/Carbon"
-        case claudeServiceID: return "Opus 5.5 独立池"
-        default: return "Antigravity"
-        }
+    /// 用量卡片不展示具体模型名（如 Neon/Carbon），统一返回 nil。
+    static func planTitle(for serviceID: String) -> String? {
+        nil
     }
 
     static func displayTitle(for serviceID: String) -> String {
@@ -222,7 +219,7 @@ struct AntigravityQuotaFetcher: UsageFetcher, Sendable {
                 // 5h 未启动态：契约要求 pct == 0 && resetAt == nil
                 usedPct = 0
             } else {
-                usedPct = clampPercent(((100.0 - fh.remainingPercent) * 10.0).rounded() / 10.0)
+                usedPct = clampPercent((100.0 - fh.remainingPercent).rounded())
             }
             windows.append(UsageWindow(
                 label: WindowKind.fiveHour.displayLabel,
@@ -232,7 +229,7 @@ struct AntigravityQuotaFetcher: UsageFetcher, Sendable {
             ))
         }
         if let wk = pool.weekly {
-            let usedPct = clampPercent(((100.0 - wk.remainingPercent) * 10.0).rounded() / 10.0)
+            let usedPct = clampPercent((100.0 - wk.remainingPercent).rounded())
             windows.append(UsageWindow(
                 label: WindowKind.weekly.displayLabel,
                 pct: usedPct,

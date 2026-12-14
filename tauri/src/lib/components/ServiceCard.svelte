@@ -80,13 +80,19 @@
         : null
   );
 
-  // Extract plan from usage for ok/stale states
+  const isAntigravity = $derived(
+    config.fetcher === 'antigravityLocal' || config.id.startsWith('antigravity-')
+  );
+
+  // Extract plan from usage for ok/stale states (Antigravity cards omit model-name plans)
   const currentPlan = $derived(
-    status.kind === 'ok'
-      ? status.usage.plan
-      : status.kind === 'stale'
+    isAntigravity
+      ? null
+      : status.kind === 'ok'
         ? status.usage.plan
-        : null
+        : status.kind === 'stale'
+          ? status.usage.plan
+          : null
   );
 
   // Filter windows by display options
@@ -122,7 +128,7 @@
       <div class="windows">
         {#each visible as w, index}
           {@const unstarted = isUnstartedFiveHourWindow(w)}
-          {@const pct = Math.min(100, Math.max(0, w.pct))}
+          {@const pct = Number.isFinite(w.pct) ? Math.round(Math.min(100, Math.max(0, w.pct))) : 0}
           <div class="window-item">
             <div class="window-header">
               <span class="label-gray" style="font-size: 11px;">{w.label}</span>
@@ -137,7 +143,7 @@
                 <span class="sub-gray" style="font-size: 11px; font-weight: 600;">未启动</span>
               {:else}
                 <span class="tabular" style="font-size: 11px; font-weight: 600; color: {barColor(pct)};">
-                  {Math.round(pct)}%
+                  {pct}%
                 </span>
               {/if}
             </div>
