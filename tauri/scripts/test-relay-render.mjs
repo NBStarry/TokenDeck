@@ -20,6 +20,19 @@ try {
   assert.doesNotMatch(html[2], /历史消耗/);
   assert.match(html[3], /暂无|暂不提供额度查询/);
   assert.match(html[3], /Kimi-K3/);
+  assert.match(html[4], /云桌面／服务器/);
+  assert.match(html[4], /非云端/);
+  assert.match(html[4], /874.5/);
+  assert.match(html[4], /12.6%/);
+  assert.match(html[4], /重置：/);
+  assert.doesNotMatch(html[4], /5 小时|周额度/);
+  const quotaStale = structuredClone(snapshots[4]);
+  quotaStale.status.kind = 'stale';
+  quotaStale.status.cachedAt = quotaStale.status.fetchedAt;
+  quotaStale.status.error = '认证失败';
+  assert.match(render(Card, { props: { snapshot: quotaStale } }).body, /刷新失败/);
+  quotaStale.status.usage.apiInfo.quotas[0].total = 0;
+  assert.match(render(Card, { props: { snapshot: quotaStale } }).body, /比例不可用/);
   const empty = structuredClone(snapshots[3]);
   empty.status.usage.apiInfo.models = [];
   assert.match(render(Card, { props: { snapshot: empty } }).body, /暂无授权模型/);
@@ -27,17 +40,54 @@ try {
   delete unavailable.status.usage.resetCredits.credits;
   assert.match(render(Card, { props: { snapshot: unavailable } }).body, /到期明细暂不可用/);
   const { cardSummary } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
-  const quotaStatus = { kind: 'ok', usage: { windows: [], apiInfo: { quotas: [
-    { id: 'cloud_desktop', name: '云桌面／服务器', used: 125.5, remaining: 874.5, total: 1000, resetsAt: '' },
-    { id: 'non_cloud', name: '非云端', used: 20, remaining: 0, total: 20, resetsAt: '' }
-  ] } } };
-  assert.match(cardSummary(quotaStatus, display), /云余874.5.*非云余0/);
-  assert.match(cardSummary({ ...quotaStatus, kind: 'stale', error: 'offline' }, display), /^缓存/);
+  assert.match(cardSummary(snapshots[4].status, display), /云余874.5.*非云余0/);
+  assert.match(cardSummary(quotaStale.status, display), /^缓存/);
   assert.equal(cardSummary({ kind: 'loading' }, display), '加载中…');
   assert.equal(cardSummary({ kind: 'error', message: 'failure' }, display), '加载失败');
-  assert.equal(cardSummary(quotaStatus, { ...display, balance: false, used: false }), '额度已隐藏');
+  assert.equal(cardSummary(snapshots[4].status, { ...display, balance: false, used: false }), '额度已隐藏');
   assert.match(cardSummary(snapshots[2].status, display), /CNY.*USD/);
   assert.equal(cardSummary({ kind: 'ok', usage: { windows: [], balance: { balance: 0.04, currency: '$' } } }, display), '余$0.04');
-  assert.match(html[0], /aria-expanded="true"/);
-  console.log('Relay card rendering checks passed');
+  assert.match(html[4], /aria-expanded="true"/);
+  const { creditAmount } = await server.ssrLoadModule('/src/lib/codexCredits.ts');
+  for (const balance of [0.125, 1e-20, Number.MIN_VALUE]) {
+    assert.notEqual(creditAmount({ balance, unlimited: false }), '0 credits');
+  }
+  for (const balance of [null, -1, NaN, Infinity, true]) assert.equal(creditAmount({ balance, unlimited: false }), '暂不可用');
+  assert.equal(creditAmount({ balance: -1, unlimited: true }), '不限额');
+  assert.equal(creditAmount({ balance: 0, unlimited: false }), '0 credits');
+  assert.match(html[0], /余12,345.6789 credits/);
+  assert.match(html[1], /剩余额度.*暂不可用/);
+  assert.doesNotMatch(html[2], /剩余额度/);
+  assert.match(cardSummary(snapshots[0].status, display, true), /周.*余12,345.6789 credits/);
+  assert.doesNotMatch(cardSummary(snapshots[0].status, { ...display, balance: false }, true), /credits/);
+  const hiddenCredits = structuredClone(snapshots[0]);
+  hiddenCredits.config.display.balance = false;
+  assert.doesNotMatch(render(Card, { props: { snapshot: hiddenCredits } }).body, /剩余额度/);
+  const hiddenWindows = structuredClone(snapshots[0]);
+  hiddenWindows.config.display.fiveHour = false;
+  hiddenWindows.config.display.weekly = false;
+  const noWindowsHTML = render(Card, { props: { snapshot: hiddenWindows } }).body;
+  assert.match(noWindowsHTML, /剩余额度/);
+  assert.doesNotMatch(noWindowsHTML, /无可展示内容|window-header/);
+  const dual = structuredClone(snapshots[0]);
+  dual.status.usage.windows.unshift({ label: '5 小时', pct: 13, resetAt: null });
+  assert.equal((render(Card, { props: { snapshot: dual } }).body.match(/class="codex-credits/g) || []).length, 1);
+  dual.config.display.fiveHour = false;
+  assert.equal((render(Card, { props: { snapshot: dual } }).body.match(/class="codex-credits/g) || []).length, 1);
+  const old = structuredClone(snapshots[0]);
+  delete old.status.usage.codexCredits;
+  assert.match(render(Card, { props: { snapshot: old } }).body, /暂不可用/);
+  const { default: Pairing } = await server.ssrLoadModule('/src/lib/components/PairingView.svelte');
+  const { default: Page } = await server.ssrLoadModule('/src/routes/+page.svelte');
+  const { config, mobile } = await server.ssrLoadModule('/src/lib/store.ts');
+  mobile.set(true);
+  config.set({ services: [], alerts: {}, refreshSeconds: 300 });
+  const firstRun = render(Page).body;
+  assert.match(firstRun, /扫码连接 Mac/);
+  assert.doesNotMatch(firstRun, /请先配置手机中转|密钥 secret/);
+  config.set({ services: [], alerts: {}, refreshSeconds: 300, relay: { enabled: true, url: 'http://192.168.1.2:8787', secret: 'must-not-render' } });
+  const paired = render(Pairing, { props: { compact: true } }).body;
+  assert.match(paired, /重新扫码连接/);
+  assert.doesNotMatch(paired, /must-not-render/);
+  console.log('Relay cards and pairing onboarding rendering checks passed');
 } finally { await server.close(); }

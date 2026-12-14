@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { snapshots, lastUpdated, isRefreshing, mobile, init } from '$lib/store';
+  import { config, snapshots, lastUpdated, isRefreshing, mobile, init } from '$lib/store';
   import { refreshNow, quit } from '$lib/api';
   import { hm } from '$lib/theme';
   import ServiceCard from '$lib/components/ServiceCard.svelte';
+  import PairingView from '$lib/components/PairingView.svelte';
   import SettingsView from '$lib/components/SettingsView.svelte';
 
   let showingSettings = $state(false);
@@ -42,6 +43,8 @@
   <!-- Body -->
   {#if showingSettings}
     <SettingsView />
+  {:else if $mobile && $config && !$config.relay?.enabled}
+    <PairingView />
   {:else}
     <!-- Android WebView 上 {#each $snapshots} 在首次填充后不随后续 store 更新重渲染
          (store 已更新、$lastUpdated 也变,但卡片 DOM 卡在旧状态)。用 {#key $lastUpdated}

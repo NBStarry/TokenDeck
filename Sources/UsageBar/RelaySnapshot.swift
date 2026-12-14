@@ -4,7 +4,16 @@ import Foundation
 // 注意：直接编码 ServiceConfig 会得到 fetcher:"claudeOAuth"（Swift rawValue），
 // 但契约要求 "claudeOauth"（手机 types.ts FetcherKind），因此这里使用 RelayConfig 镜像。
 
-private struct RelayPayload: Encodable { let ts: String?; let services: [RelayService] }
+private struct RelayPayload: Encodable {
+    let ts: String?
+    let services: [RelayService]
+    let config: RelayDisplayConfig?
+}
+private struct RelayDisplayConfig: Encodable {
+    let refreshSeconds: Int
+    let alerts: UsageAlertConfig
+    let services: [RelayConfig]
+}
 
 private struct RelayConfig: Encodable {
     let id: String
@@ -32,6 +41,7 @@ private struct RelayUsage: Encodable {
     let plan: String?; let windows: [RelayWindow]; let balance: RelayBalance?
     let apiInfo: APIInfo?
     let resetCredits: RelayResetCredits?
+    let codexCredits: CodexCredits?
 }
 // status: { kind, usage?, fetchedAt?, cachedAt?, error?, message? }
 private struct RelayStatus: Encodable {
@@ -67,6 +77,7 @@ private func fetcherString(_ f: FetcherKind) -> String {
     case .newAPI:      return "newAPI"
     case .deepseek: return "deepseek"
     case .yicloud: return "yicloud"
+    case .phanthyCode: return "phanthyCode"
     case .openRouter: return "unsupported" // Older mobile decoders must still accept the snapshot.
     case .unsupported: return "unsupported"
     }
@@ -80,7 +91,7 @@ private func mapConfig(_ c: ServiceConfig) -> RelayConfig {
         accent: c.accent,
         category: categoryString(c.category),
         fetcher: fetcherString(c.fetcher),
-        credentialFile: c.fetcher == .codexWham ? nil : c.credentialFile,
+        credentialFile: nil,
         enabled: c.enabled,
         display: c.display
     )
@@ -99,7 +110,7 @@ private func mapUsage(_ u: Usage) -> RelayUsage {
         resetCredits: u.resetCredits.map { r in
             RelayResetCredits(availableCount: r.availableCount, applicableCount: r.applicableCount,
                               credits: r.credits?.map { RelayResetCredit(expiresAt: iso($0.expiresAt), applicable: $0.applicable) })
-        })
+        }, codexCredits: u.codexCredits)
 }
 
 private func mapStatus(_ s: ServiceStatus) -> RelayStatus {
@@ -115,10 +126,14 @@ private func mapStatus(_ s: ServiceStatus) -> RelayStatus {
     }
 }
 
-func relayPayloadJSON(states: [ServiceRuntime], lastUpdated: Date?) -> Data {
+func relayPayloadJSON(states: [ServiceRuntime], lastUpdated: Date?, config: AppConfig? = nil) -> Data {
     let payload = RelayPayload(
         ts: iso(lastUpdated),
-        services: states.map { RelayService(config: mapConfig($0.config), status: mapStatus($0.status), isCurrentAccount: $0.isCurrentAccount) })
+        services: states.map { RelayService(config: mapConfig($0.config), status: mapStatus($0.status), isCurrentAccount: $0.isCurrentAccount) },
+        config: config.map { settings in
+            RelayDisplayConfig(refreshSeconds: settings.refreshSeconds, alerts: settings.alerts,
+                services: states.map { mapConfig($0.config) } + settings.services.filter { !$0.enabled }.map(mapConfig))
+        })
     let enc = JSONEncoder()
     enc.outputFormatting = [.withoutEscapingSlashes]
     return (try? enc.encode(payload)) ?? Data("{\"services\":[]}".utf8)

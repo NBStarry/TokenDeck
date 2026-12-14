@@ -44,6 +44,8 @@ pub async fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<(serde_json
 // 直连(忽略全局代理)版 get_json。用于 relay 等私网/局域网(Tailscale)请求——不该走 GFW 代理。
 pub async fn get_json_direct(url: &str, headers: &[(&str, &str)]) -> Result<(serde_json::Value, u16), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| format!("客户端初始化失败:{e}"))?;

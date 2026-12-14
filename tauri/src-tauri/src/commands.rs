@@ -246,36 +246,22 @@ pub async fn set_relay_config(
     secret: String,
     _enabled: bool,
 ) -> Result<(), String> {
-    let relay;
-    {
-        let mut cfg = state.config.lock().unwrap();
-        let u = url.trim();
-        if u.is_empty() {
-            return Err("中转地址必填".to_string());
-        }
-        let input_secret = secret.trim();
-        let next_secret = if input_secret.is_empty() {
-            cfg.relay
-                .as_ref()
-                .map(|r| r.secret.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "首次连接需要填写中转密钥".to_string())?
-        } else {
-            input_secret.to_string()
-        };
-        cfg.proxy_url = None;
-        relay = crate::models::RelayConfig {
-            url: u.to_string(),
-            secret: next_secret,
-            enabled: true,
-        };
-        cfg.relay = Some(relay.clone());
-    }
-    commit_config(&app, &state)?;
+    let secret = if secret.trim().is_empty() {
+        state.config.lock().unwrap().relay.as_ref().map(|r| r.secret.clone()).unwrap_or_default()
+    } else { secret };
+    let relay = crate::pairing::validate_relay(&url, &secret)?;
+    finish_pairing(&app, &state, relay).await
+}
 
-    let payload = crate::fetchers::fetch_relay(&relay)
-        .await
-        .map_err(|e| format!("配置已保存,但连接失败:{}", e))?;
+#[tauri::command]
+pub async fn pair_relay(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<(), String> {
+    let relay = crate::pairing::parse_code(&code)?;
+    finish_pairing(&app, &state, relay).await
+}
+
+async fn finish_pairing(app: &AppHandle, state: &AppState, relay: crate::models::RelayConfig) -> Result<(), String> {
+    let _operation = state.relay_operation.lock().await;
+    let payload = crate::pairing::connect(state, relay).await?;
     let lu = payload
         .ts
         .as_deref()
@@ -290,6 +276,7 @@ pub async fn set_relay_config(
         let lu = *state.last_updated.lock().unwrap();
         crate::widget::write_snapshot(&snaps, lu);
     }
+    let _ = app.emit("config-updated", ());
     let _ = app.emit("usage-updated", ());
     Ok(())
 }

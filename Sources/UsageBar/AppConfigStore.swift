@@ -12,13 +12,21 @@ enum AppConfigStore {
     static func load() -> AppConfig {
         let url = configURL
         if let data = try? Data(contentsOf: url),
-           let cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+           var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+            addPhanthyIfNeeded(&cfg)
             return cfg
         }
         // 不存在或解析失败:写默认配置并返回。
-        let def = AppConfig.default
+        var def = AppConfig.default
+        addPhanthyIfNeeded(&def)
         writeDefaultIfNeeded(def)
         return def
+    }
+
+    static func addPhanthyIfNeeded(_ config: inout AppConfig) {
+        guard !config.services.contains(where: { $0.id == "phanthy-code" || $0.fetcher == .phanthyCode }) else { return }
+        config.services.append(ServiceConfig(id: "phanthy-code", title: "Phanthy Code", accent: "#7C5CFC",
+                                             category: .apiUsage, fetcher: .phanthyCode))
     }
 
     static func save(_ cfg: AppConfig) throws {

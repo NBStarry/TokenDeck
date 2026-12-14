@@ -31,6 +31,14 @@ struct EnvironmentQuota: Codable, Identifiable {
     let remaining: Double
     let total: Double
     let resetsAt: String
+
+    var percent: Double? { total > 0 ? min(100, max(0, used / total * 100)) : nil }
+
+    var remainingPercent: Double? {
+        guard remaining.isFinite, total.isFinite, total > 0 else { return nil }
+        let percent = remaining / total * 100
+        return percent.isFinite ? min(100, max(0, percent)) : nil
+    }
 }
 
 struct ProviderAPIFetcher: UsageFetcher {

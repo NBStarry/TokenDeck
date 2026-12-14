@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairingView from '$lib/components/PairingView.svelte';
   import { config, mobile } from '$lib/store';
   import {
     setAlertsEnabled,
@@ -29,6 +30,7 @@
         { key: 'plan',           label: '套餐' },
         { key: 'fiveHour',       label: '5 小时' },
         { key: 'weekly',         label: '周额度' },
+        ...(cfg.fetcher === 'codexWham' ? [{ key: 'balance', label: '剩余额度' }] : []),
         { key: 'resetCountdown', label: '重置倒计时' },
         { key: 'updatedAt',      label: '更新时间' },
       ];
@@ -153,6 +155,9 @@
 
 <div class="settings-root">
   {#if $config}
+    {#if $mobile}
+      <PairingView compact />
+    {:else}
     <!-- 手机中转:从 Mac 拉用量。url+secret 由 Mac 设置页二维码/文本提供。 -->
     <div class="panel">
       <span class="label-semibold" style="font-size:12px;color:rgba(255,255,255,0.96);">手机中转（从 Mac 取用量）</span>
@@ -171,6 +176,8 @@
       </div>
     </div>
 
+    {/if}
+
     {#if $mobile}
       <!-- 主屏小组件 -->
       <div class="panel">
@@ -185,6 +192,9 @@
       </div>
     {/if}
 
+    {#if $mobile}
+      <div class="panel"><span class="hint">渠道、排序、显示选项与告警设置自动跟随 Mac。请在 Mac 修改，手机刷新后生效。</span></div>
+    {:else}
     <!-- Alerts panel -->
     <div class="panel">
       <div class="alerts-header">
@@ -331,6 +341,7 @@
     <!-- Bottom hint: 配置路径(桌面端显示文件位置;移动端为应用沙盒,不展示原始路径) -->
     {#if !$mobile}
       <span class="hint">保存到 %APPDATA%\usage-bar\config.json</span>
+    {/if}
     {/if}
   {:else}
     <span class="hint">加载中…</span>

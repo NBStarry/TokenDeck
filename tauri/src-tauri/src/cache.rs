@@ -57,6 +57,7 @@ pub fn write(usage: &Usage, service: &str) {
 
     obj["apiInfo"] = serde_json::json!(usage.api_info);
     obj["resetCredits"] = serde_json::json!(usage.reset_credits);
+    obj["codexCredits"] = serde_json::json!(usage.codex_credits);
 
     if let Some(b) = &usage.balance {
         let models: Vec<Value> = b
@@ -102,7 +103,7 @@ pub fn read(service: &str) -> Option<Cached> {
     if let Some(value) = obj.get("apiInfo").filter(|v| v.is_object()) {
         let info = serde_json::from_value(value.clone()).ok()?;
         return Some(Cached { usage: Usage { plan, windows: vec![], balance: None,
-            api_info: Some(info), reset_credits: None }, ts });
+            api_info: Some(info), reset_credits: None, codex_credits: None }, ts });
     }
     // 余额型
     if let Some(b) = obj.get("balance").filter(|v| v.is_object()) {
@@ -132,7 +133,7 @@ pub fn read(service: &str) -> Option<Cached> {
             return Some(Cached {
                 usage: Usage {
                     api_info: None,
-                    reset_credits: None,
+                    reset_credits: None, codex_credits: None,
                     plan: None,
                     windows: vec![],
                     balance: Some(BalanceInfo {
@@ -171,6 +172,7 @@ pub fn read(service: &str) -> Option<Cached> {
         usage: Usage {
             api_info: None,
             reset_credits: obj.get("resetCredits").and_then(|v| serde_json::from_value(v.clone()).ok()),
+            codex_credits: obj.get("codexCredits").and_then(crate::models::CodexCredits::parse),
             plan,
             windows,
             balance: None,
@@ -192,7 +194,7 @@ mod tests {
         std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
         let u = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: Some("Pro".into()),
             windows: vec![UsageWindow {
                 label: "5 小时".into(),
@@ -215,7 +217,7 @@ mod tests {
         std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
         let u = Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: None,
             windows: vec![],
             balance: Some(BalanceInfo {
@@ -234,6 +236,22 @@ mod tests {
         let b = got.usage.balance.unwrap();
         assert_eq!(b.balance, 18.42);
         assert_eq!(b.models[0].vendor, "OpenAI");
+        std::env::remove_var("USAGE_DASHBOARD_HOME");
+    }
+
+    #[test]
+    #[serial]
+    fn credits_missing_on_success_clears_previous_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
+        let payload: crate::state::RelayPayload = serde_json::from_str(include_str!("../tests/fixtures/mac-relay.json")).unwrap();
+        let mut usage = match &payload.services[0].status { crate::state::ServiceStatus::Ok { usage, .. } => usage.clone(), _ => panic!() };
+        write(&usage, "codex-a");
+        assert!(read("codex-a").unwrap().usage.codex_credits.is_some());
+        usage.codex_credits = None;
+        write(&usage, "codex-a");
+        assert!(read("codex-a").unwrap().usage.codex_credits.is_none());
+        assert!(read("codex-b").is_none());
         std::env::remove_var("USAGE_DASHBOARD_HOME");
     }
 
@@ -261,6 +279,7 @@ mod tests {
             let got = read(&service.config.id).unwrap();
             assert_eq!(serde_json::to_value(&usage.api_info).unwrap(), serde_json::to_value(&got.usage.api_info).unwrap());
             assert_eq!(serde_json::to_value(&usage.reset_credits).unwrap(), serde_json::to_value(&got.usage.reset_credits).unwrap());
+            assert_eq!(serde_json::to_value(&usage.codex_credits).unwrap(), serde_json::to_value(&got.usage.codex_credits).unwrap());
         }
         std::env::remove_var("USAGE_DASHBOARD_HOME");
     }

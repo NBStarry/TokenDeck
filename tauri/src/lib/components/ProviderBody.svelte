@@ -3,6 +3,16 @@
   let { info, accent, display }: { info: APIInfo; accent: string; display: ServiceDisplayOptions } = $props();
 </script>
 <div class="provider">
+  {#if info.quotas}
+    {#each info.quotas as quota (quota.id)}
+      <div class="quota">
+        <span>{quota.name} · 每日额度</span>
+        {#if display.balance}<span style:color={accent}>剩余 {quota.remaining.toLocaleString()} / {quota.total.toLocaleString()}</span>{/if}
+        {#if display.used}<small>已用 {quota.used.toLocaleString()} · {quota.total > 0 ? `${Math.min(100, Math.max(0, quota.used / quota.total * 100)).toFixed(1)}%` : '比例不可用'}</small>{/if}
+        {#if display.resetCountdown}<small>重置：{new Date(quota.resetsAt).toLocaleString()}</small>{/if}
+      </div>
+    {/each}
+  {/if}
   {#if info.balances}
     {#if display.balance}
       {#each info.balances as balance}
@@ -30,7 +40,7 @@
   {/if}
 </div>
 <style>
-.provider, .balance { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: #D8D8DA; }
+.provider, .balance, .quota { display: flex; flex-direction: column; gap: 7px; font-size: 12px; color: #D8D8DA; }
 .balance strong { font-size: 24px; }
 small { color: #8E8E93; font-size: 11px; overflow-wrap: anywhere; }
 .warning { color: #D29922; }

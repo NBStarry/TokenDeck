@@ -5,7 +5,9 @@
 export type BillingCategory = 'subscription' | 'apiUsage';
 
 // models.rs: FetcherKind — note NewApi serializes as "newAPI" (serde rename)
-export type FetcherKind = 'claudeOauth' | 'codexWham' | 'newAPI' | 'deepseek' | 'yicloud' | 'unsupported';
+export type FetcherKind = 'claudeOauth' | 'codexWham' | 'newAPI' | 'deepseek' | 'yicloud' | 'phanthyCode' | 'unsupported';
+
+export interface CodexCredits { balance: number | null; unlimited: boolean }
 
 // models.rs: UsageAlertRule
 export type UsageAlertRule =
@@ -53,6 +55,7 @@ export interface Usage {
   balance: BalanceInfo | null;
   apiInfo?: APIInfo | null;
   resetCredits?: ResetCredits | null;
+  codexCredits?: CodexCredits | null;
 }
 
 // models.rs: ServiceDisplayOptions — all five_hour→fiveHour, reset_countdown→resetCountdown, etc.

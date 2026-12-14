@@ -45,6 +45,7 @@ private final class Fixture {
     var cache: [String: UsageCache.Cached] = [:]
     var notifications: [String] = []
     var persisted: AppConfig?
+    var saveCount = 0
     var failSave = false
     let requests = Requests()
 
@@ -56,6 +57,7 @@ private final class Fixture {
         result.removeCredentials = { self.saved[$0] = nil }
         result.saveConfig = {
             if self.failSave { throw NSError(domain: "test", code: 1) }
+            self.saveCount += 1
             self.persisted = $0
         }
         result.readCache = { self.cache[$0] }
@@ -82,6 +84,31 @@ private final class Fixture {
 }
 
 final class AccountTests: XCTestCase {
+    @MainActor func testCreditsStayInOwnAccountCacheAndClearOnSuccess() async throws {
+        let fixture = Fixture()
+        fixture.current = credentials(0)
+        let a = credentials(0).identity
+        let b = credentials(1).identity
+        fixture.cache[a] = .init(usage: Usage(windows: usage(25).windows, codexCredits: CodexCredits(balance: 111.25, unlimited: false)), ts: Date())
+        fixture.cache[b] = .init(usage: Usage(windows: usage(35).windows, codexCredits: CodexCredits(balance: 222.5, unlimited: false)), ts: Date())
+        await fixture.requests.configure(failures: [a, b])
+        let store = UsageStore(config: fixture.config(count: 2), dependencies: fixture.dependencies())
+        await store.refresh()
+        for (id, balance) in [(a, 111.25), (b, 222.5)] {
+            guard case .stale(let cached, _, _) = store.states.first(where: { $0.id == id })?.status else { return XCTFail("Expected own stale cache") }
+            XCTAssertEqual(cached.codexCredits?.balance, balance)
+        }
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: relayPayloadJSON(states: store.states, lastUpdated: nil)) as? [String: Any])
+        let services = try XCTUnwrap(json["services"] as? [[String: Any]])
+        let status = try XCTUnwrap(services[0]["status"] as? [String: Any])
+        let payload = try XCTUnwrap(status["usage"] as? [String: Any])
+        XCTAssertEqual((payload["codexCredits"] as? [String: Any])?["balance"] as? Double, 111.25)
+        await fixture.requests.configure()
+        await store.refresh()
+        XCTAssertNil(fixture.cache[a]?.usage.codexCredits)
+        XCTAssertNil(fixture.cache[b]?.usage.codexCredits)
+    }
+
     @MainActor func testCardOrderPersistsAcrossRefreshIdentityAndConfigReload() async throws {
         let fixture = Fixture()
         fixture.current = credentials(0)
@@ -97,14 +124,24 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(restored.cardOrder, ["claude", b, a])
         fixture.current = credentials(1)
         store.synchronizeCurrentAccount()
+        XCTAssertEqual(store.states.map(\.id), [b, "claude", a])
+        XCTAssertEqual(fixture.persisted?.cardOrder, [b, "claude", a])
         await store.refresh()
-        XCTAssertEqual(store.states.map(\.id), ["claude", b, a])
-        XCTAssertTrue(store.states[1].isCurrentAccount)
+        XCTAssertEqual(store.states.map(\.id), [b, "claude", a])
+        XCTAssertTrue(store.states[0].isCurrentAccount)
+        store.moveCard(b, to: a)
+        let saves = fixture.saveCount
+        fixture.current = credentials(1, token: "renewed")
+        XCTAssertTrue(store.synchronizeCurrentAccount())
+        await store.refresh()
+        store.synchronizeCurrentAccount()
+        XCTAssertEqual(store.states.map(\.id), ["claude", a, b])
+        XCTAssertEqual(fixture.saveCount, saves)
         let reloaded = UsageStore(config: restored, dependencies: fixture.dependencies())
         XCTAssertEqual(reloaded.states.map(\.id), ["claude", b, a])
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: relayPayloadJSON(states: store.states, lastUpdated: nil)) as? [String: Any])
         let services = try XCTUnwrap(json["services"] as? [[String: Any]])
-        XCTAssertEqual(services.compactMap { ($0["config"] as? [String: Any])?["id"] as? String }, ["claude", b, a])
+        XCTAssertEqual(services.compactMap { ($0["config"] as? [String: Any])?["id"] as? String }, ["claude", a, b])
     }
 
     @MainActor func testCardOrderMergesMissingDuplicateNewAndDisabledCards() throws {
@@ -339,23 +376,146 @@ final class AccountTests: XCTestCase {
         let fixture = Fixture()
         fixture.current = credentials(0)
         let config = fixture.config(count: 3, claude: true)
-        await fixture.requests.configure(values: [credentials(0).identity: 10, credentials(1).identity: 95,
-                                                 credentials(2).identity: 95, "claude": 95])
+        let a = credentials(0).identity, b = credentials(1).identity, c = credentials(2).identity
+        await fixture.requests.configure(values: [a: 10, b: 95, c: 95, "claude": 95])
         let store = UsageStore(config: config, dependencies: fixture.dependencies())
         await store.refresh()
-        XCTAssertEqual(store.activeAlertCount, 1)
-        XCTAssertEqual(fixture.notifications.count, 1)
+        XCTAssertEqual(store.states.first?.id, a)
+        XCTAssertEqual(store.activeAlertCardID, a)
+        XCTAssertEqual(store.activeAlertCount, 0)
+        XCTAssertTrue(fixture.notifications.isEmpty)
         fixture.current = credentials(1)
         store.synchronizeCurrentAccount()
-        XCTAssertEqual(store.activeAlertCount, 2)
+        XCTAssertEqual(store.activeAlertCardID, b)
+        XCTAssertEqual(store.activeAlertCount, 1)
+        XCTAssertEqual(store.highestActiveSeverity, .critical)
+        XCTAssertTrue(fixture.notifications.isEmpty)
+        await store.refresh()
+        XCTAssertEqual(fixture.notifications.count, 1)
+        await store.refresh()
+        XCTAssertEqual(fixture.notifications.count, 1)
+        store.moveCard("claude", to: b)
+        XCTAssertEqual(store.activeAlertCardID, "claude")
+        XCTAssertEqual(store.activeAlertCount, 1)
+        XCTAssertEqual(fixture.notifications.count, 1)
         await store.refresh()
         XCTAssertEqual(fixture.notifications.count, 2)
-        fixture.current = credentials(2)
+        // A non-current Codex card dragged to the top owns the alert.
+        store.moveCard(c, to: "claude")
+        XCTAssertEqual(store.activeAlertCardID, c)
+        XCTAssertFalse(store.states[0].isCurrentAccount)
+        XCTAssertEqual(store.activeAlertCount, 1)
+        XCTAssertEqual(fixture.notifications.count, 2)
         await store.refresh()
         XCTAssertEqual(fixture.notifications.count, 3)
+        XCTAssertTrue(fixture.notifications.last?.contains("Account 2") == true)
+        store.moveCard(a, to: c)
+        XCTAssertEqual(store.activeAlertCount, 0)
+        XCTAssertNil(store.highestActiveSeverity)
+        store.setAlertsEnabled(false)
+        store.moveCard(b, to: a)
+        XCTAssertEqual(store.activeAlertCount, 0)
+        XCTAssertEqual(fixture.notifications.count, 3)
+    }
+
+    @MainActor func testCachedAndNonFinitePercentNeverNotify() async {
+        let fixture = Fixture()
         fixture.current = credentials(0)
-        store.synchronizeCurrentAccount()
+        let a = credentials(0).identity, b = credentials(1).identity
+        fixture.cache[a] = .init(usage: usage(95), ts: Date())
+        fixture.cache[b] = .init(usage: usage(95), ts: Date())
+        let store = UsageStore(config: fixture.config(count: 2), dependencies: fixture.dependencies())
         XCTAssertEqual(store.activeAlertCount, 1)
+        await fixture.requests.configure(failures: [a, b])
+        await store.refresh()
+        guard case .stale = store.states.first?.status else { return XCTFail("Expected cached first card") }
+        XCTAssertEqual(store.activeAlertCount, 1)
+        store.moveCard(b, to: a)
+        XCTAssertEqual(store.activeAlertCardID, b)
+        XCTAssertTrue(fixture.notifications.isEmpty)
+        await fixture.requests.configure(values: [a: .nan, b: .infinity])
+        await store.refresh()
+        XCTAssertEqual(store.activeAlertCount, 0)
+        XCTAssertTrue(fixture.notifications.isEmpty)
+    }
+
+    @MainActor func testEmptyCardListPublishesNoAlert() {
+        let fixture = Fixture()
+        var config = fixture.config(count: 0)
+        config.services = []
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        XCTAssertTrue(store.states.isEmpty)
+        XCTAssertNil(store.activeAlertCardID)
+        XCTAssertEqual(store.activeAlertCount, 0)
+    }
+
+    @MainActor func testIdentityChangePromotesOnceAndKeepsManualOrder() async {
+        let fixture = Fixture()
+        let a = credentials(0).identity, b = credentials(1).identity, c = credentials(2).identity
+        var config = fixture.config(count: 3, claude: true)
+        config.cardOrder = ["claude", a, b, c]
+        fixture.current = credentials(0)
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        XCTAssertEqual(store.states.map(\.id), ["claude", a, b, c])
+        XCTAssertEqual(fixture.saveCount, 0)
+        // Unreadable credentials never guess a target.
+        fixture.current = nil
+        store.synchronizeCurrentAccount()
+        XCTAssertNil(store.currentAccountID)
+        XCTAssertEqual(store.states.first?.id, "claude")
+        fixture.current = credentials(1)
+        store.synchronizeCurrentAccount()
+        XCTAssertEqual(store.states.map(\.id), ["claude", a, b, c])
+        XCTAssertEqual(fixture.saveCount, 0)
+        fixture.current = credentials(2)
+        store.synchronizeCurrentAccount()
+        XCTAssertEqual(store.currentAccountID, c)
+        XCTAssertEqual(store.states.map(\.id), [c, "claude", a, b])
+        XCTAssertEqual(fixture.persisted?.cardOrder, [c, "claude", a, b])
+        XCTAssertEqual(fixture.saveCount, 1)
+        XCTAssertFalse(store.synchronizeCurrentAccount())
+        await store.refresh()
+        XCTAssertEqual(fixture.saveCount, 1)
+    }
+
+    @MainActor func testPromotionSaveFailureKeepsIdentityAndReportsUnsavedOrder() {
+        let a = credentials(0).identity, b = credentials(1).identity
+        for explicit in [true, false] {
+            let fixture = Fixture()
+            var config = fixture.config(count: 2, claude: true)
+            if explicit { config.cardOrder = ["claude", a, b] }
+            fixture.current = credentials(0)
+            let store = UsageStore(config: config, dependencies: fixture.dependencies())
+            fixture.failSave = true
+            fixture.current = credentials(1)
+            store.synchronizeCurrentAccount()
+            XCTAssertEqual(store.currentAccountID, b)
+            XCTAssertTrue(store.states.first(where: { $0.id == b })?.isCurrentAccount == true)
+            XCTAssertTrue(store.accountNotice?.contains("未保存") == true)
+            XCTAssertNil(fixture.persisted)
+            if explicit {
+                XCTAssertEqual(store.config.cardOrder, ["claude", a, b])
+                XCTAssertEqual(store.states.map(\.id), ["claude", a, b])
+            } else {
+                XCTAssertTrue(store.config.cardOrder.isEmpty)
+                XCTAssertEqual(store.states.first?.id, b)
+            }
+        }
+    }
+
+    @MainActor func testDisabledCodexIsNotEnabledOnIdentityChange() {
+        let fixture = Fixture()
+        var config = fixture.config(count: 2, claude: true)
+        config.services = config.services.map { var s = $0; if s.fetcher == .codexWham { s.enabled = false }; return s }
+        fixture.current = credentials(0)
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        fixture.current = credentials(1)
+        store.synchronizeCurrentAccount()
+        XCTAssertEqual(store.currentAccountID, credentials(1).identity)
+        XCTAssertEqual(store.states.map(\.id), ["claude"])
+        XCTAssertFalse(store.config.services.first(where: { $0.fetcher == .codexWham })!.enabled)
+        XCTAssertTrue(store.accountNotice?.contains("未展示") == true)
+        XCTAssertNil(fixture.persisted)
     }
 
     @MainActor func testFailureUsesOnlyOwnCacheAndIgnoresLegacyCache() async {
@@ -414,6 +574,29 @@ final class AccountTests: XCTestCase {
         XCTAssertTrue(fixture.notifications.isEmpty)
         XCTAssertNil(fixture.cache[credentials(0).identity])
         XCTAssertEqual(fixture.cache[credentials(1).identity]?.usage.windows.first?.pct, 5)
+    }
+
+    @MainActor func testIdentityChangeDuringRefreshPromotesAndKeepsDataPerAccount() async {
+        let fixture = Fixture()
+        let a = credentials(0).identity, b = credentials(1).identity
+        var config = fixture.config(count: 2, claude: true)
+        config.cardOrder = ["claude", a, b]
+        fixture.current = credentials(0)
+        await fixture.requests.configure(delay: 40_000_000, values: [a: 95, b: 5, "claude": 10])
+        let store = UsageStore(config: config, dependencies: fixture.dependencies())
+        let task = Task { await store.refresh() }
+        while await fixture.requests.calls == 0 { await Task.yield() }
+        fixture.current = credentials(1)
+        await task.value
+        XCTAssertEqual(store.states.map(\.id), [b, "claude", a])
+        XCTAssertEqual(fixture.persisted?.cardOrder, [b, "claude", a])
+        XCTAssertEqual(fixture.saveCount, 1)
+        XCTAssertTrue(store.states[0].isCurrentAccount)
+        XCTAssertEqual(fixture.cache[a]?.usage.windows.first?.pct, 95)
+        XCTAssertEqual(fixture.cache[b]?.usage.windows.first?.pct, 5)
+        XCTAssertEqual(store.activeAlertCardID, b)
+        XCTAssertEqual(store.activeAlertCount, 0)
+        XCTAssertTrue(fixture.notifications.isEmpty)
     }
 
     @MainActor func testReloginRejectsDifferentIdentityWithoutPersisting() {

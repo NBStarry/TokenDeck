@@ -93,6 +93,9 @@ fn service_json(s: &ServiceSnapshot) -> Value {
             v["stale"] = json!(matches!(&s.status, ServiceStatus::Stale { .. }));
             v["apiInfo"] = json!(usage.api_info);
             v["resetCredits"] = json!(usage.reset_credits);
+            if matches!(s.config.fetcher, crate::models::FetcherKind::CodexWham) && s.config.display.balance {
+                v["codexCredits"] = json!(usage.codex_credits);
+            }
             if let Some(p) = &usage.plan {
                 v["plan"] = json!(p);
             }
@@ -144,9 +147,17 @@ mod tests {
         assert_eq!(services[0]["isCurrentAccount"], true);
         assert_eq!(services[0]["windows"][0]["label"], "周");
         assert_eq!(services[0]["resetCredits"]["availableCount"], 2);
+        assert_eq!(services[0]["codexCredits"]["balance"], 12345.6789);
+        assert!(services[1].get("codexCredits").unwrap().is_null());
+        assert!(services[2].get("codexCredits").is_none());
+        let mut hidden = payload.services[0].clone();
+        hidden.config.display.balance = false;
+        assert!(service_json(&hidden).get("codexCredits").is_none());
         assert_eq!(services[1]["stale"], true);
         assert_eq!(services[2]["apiInfo"]["balances"][0]["total"], 0.0);
         assert_eq!(services[3]["apiInfo"]["models"].as_array().unwrap().len(), 2);
+        assert_eq!(services[4]["apiInfo"]["quotas"][0]["remaining"], 874.5);
+        assert_eq!(services[4]["apiInfo"]["quotas"][1]["resetsAt"], "2030-01-02T16:00:00Z");
         let state = crate::state::AppState::new(crate::models::AppConfig::default());
         state.apply_relay(payload.services);
         state.mark_relay_stale();

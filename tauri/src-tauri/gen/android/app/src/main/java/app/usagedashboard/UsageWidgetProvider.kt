@@ -215,6 +215,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.w_title, (if (svc.optBoolean("isCurrentAccount")) "当前 · " else "") + displayTitle(svc.optString("id"), svc.optString("title", "用量")))
             views.setTextColor(R.id.w_dot, try { Color.parseColor(svc.optString("accent", "#8E8E93")) } catch (e: Exception) { Color.GRAY })
             views.setTextViewText(R.id.w_updated, updatedText(context))
+            views.setTextColor(R.id.w_updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind")) {
                 "loading" -> showStatus(views, "加载中…", "#8E8E93")
@@ -228,22 +229,51 @@ class UsageWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(R.id.w_balance, View.VISIBLE)
                         views.setTextViewText(R.id.w_bal_value, summary.first)
                         views.setTextViewText(R.id.w_bal_sub, summary.second)
+                        val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
+                        if (quota) {
+                            setSp(views, R.id.w_bal_value, 12f)
+                            setSp(views, R.id.w_bal_sub, 12f)
+                        }
                     } else if (balance != null) renderBalance(views, balance)
                     else renderWindows(views, svc.optJSONArray("windows"))
                     val note = serviceNote(svc)
                     if (note.isNotEmpty()) {
                         views.setViewVisibility(R.id.w_status, View.VISIBLE)
                         views.setTextViewText(R.id.w_status, note)
-                        views.setTextColor(R.id.w_status, Color.parseColor("#8E8E93"))
+                        views.setTextColor(R.id.w_status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
                     }
                 }
                 else -> showStatus(views, "无数据", "#8E8E93")
             }
+            applyServiceHealth(views, svc, R.id.w_dot, R.id.w_updated, R.id.w_status)
             mgr.updateAppWidget(id, views)
+        }
+
+        fun applyServiceHealth(views: RemoteViews, svc: JSONObject, dot: Int, updated: Int, status: Int) {
+            val color = when {
+                svc.optString("kind") == "error" -> Color.parseColor("#F85149")
+                svc.optString("kind") == "ok" && svc.optBoolean("stale") -> Color.parseColor("#D29922")
+                else -> return
+            }
+            // The header stays visible even when a small widget clips the cached-data note.
+            views.setTextViewText(updated, "⚠ 刷新失败")
+            views.setTextColor(updated, color)
+            views.setTextColor(dot, color)
+            views.setTextColor(status, color)
         }
 
         fun apiSummary(info: JSONObject?): Pair<String, String>? {
             if (info == null) return null
+            val quotas = info.optJSONArray("quotas")
+            if (quotas != null && quotas.length() == 2) {
+                val rows = (0 until quotas.length()).map { index ->
+                    val quota = quotas.getJSONObject(index)
+                    val name = if (quota.getString("id") == "cloud_desktop") "云端" else "非云端"
+                    val format = java.text.NumberFormat.getNumberInstance()
+                    "$name ${format.format(quota.getDouble("remaining"))} / ${format.format(quota.getDouble("total"))}"
+                }
+                return Pair(rows[0], rows[1])
+            }
             val balances = info.optJSONArray("balances")
             if (balances != null && balances.length() > 0) {
                 val b = balances.getJSONObject(0)
@@ -258,7 +288,22 @@ class UsageWidgetProvider : AppWidgetProvider() {
 
         fun serviceNote(svc: JSONObject): String {
             val parts = mutableListOf<String>()
-            if (svc.optBoolean("stale")) parts.add("上次数据")
+            if (svc.optBoolean("stale")) return "刷新失败 · 显示上次数据"
+            if (svc.has("codexCredits")) {
+                val info = svc.optJSONObject("codexCredits")
+                val raw = info?.opt("balance")
+                val value = (raw as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
+                val text = when {
+                    info?.optBoolean("unlimited") == true -> "不限额"
+                    value != null -> {
+                        val format = java.text.NumberFormat.getNumberInstance()
+                        format.maximumFractionDigits = 340
+                        format.format(value) + " credits"
+                    }
+                    else -> "暂不可用"
+                }
+                parts.add("剩余额度 · $text")
+            }
             val reset = svc.optJSONObject("resetCredits")
             if (reset != null) {
                 parts.add("重置 ${reset.optInt("availableCount")} 次")
@@ -405,10 +450,13 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 "ok", "stale" -> {
                     val usage = status.optJSONObject("usage")
                         ?: throw IllegalStateException("中转数据格式异常")
-                    for (field in listOf("apiInfo", "resetCredits", "balance", "windows")) base.remove(field)
+                    for (field in listOf("apiInfo", "resetCredits", "codexCredits", "balance", "windows")) base.remove(field)
                     base.put("kind", "ok").put("stale", status.optString("kind") == "stale")
                     usage.optJSONObject("apiInfo")?.let { base.put("apiInfo", it) }
                     usage.optJSONObject("resetCredits")?.let { base.put("resetCredits", it) }
+                    if (cfg.optString("fetcher") == "codexWham" && (cfg.optJSONObject("display")?.optBoolean("balance", true) ?: true)) {
+                        base.put("codexCredits", usage.optJSONObject("codexCredits") ?: JSONObject.NULL)
+                    }
                     optionalString(usage, "plan")?.let { base.put("plan", it) }
                     val balance = usage.optJSONObject("balance")
                     if (balance != null) {
@@ -760,6 +808,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(ids.title, title)
             views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (e: Exception) { Color.GRAY })
             views.setTextViewText(ids.updated, UsageWidgetProvider.updatedText(context))
+            views.setTextColor(ids.updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind")) {
                 "loading" -> showBlockStatus(views, ids, title, accent, "加载中…")
@@ -773,17 +822,23 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                         views.setViewVisibility(ids.balance, View.VISIBLE)
                         views.setTextViewText(ids.balanceValue, summary.first)
                         views.setTextViewText(ids.balanceSub, summary.second)
+                        val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
+                        if (quota) {
+                            UsageWidgetProvider.setSp(views, ids.balanceValue, 11.5f)
+                            UsageWidgetProvider.setSp(views, ids.balanceSub, 11.5f)
+                        }
                     } else if (balance != null) renderBlockBalance(views, ids, balance)
                     else renderBlockWindows(views, ids, svc.optJSONArray("windows"))
                     val note = UsageWidgetProvider.serviceNote(svc)
                     if (note.isNotEmpty()) {
                         views.setViewVisibility(ids.status, View.VISIBLE)
                         views.setTextViewText(ids.status, note)
-                        views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
+                        views.setTextColor(ids.status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
                     }
                 }
                 else -> showBlockStatus(views, ids, title, accent, "无数据")
             }
+            UsageWidgetProvider.applyServiceHealth(views, svc, ids.dot, ids.updated, ids.status)
         }
 
         private fun showBlockStatus(

@@ -63,6 +63,10 @@ export function setRelayConfig(url: string, secret: string): Promise<void> {
   return invoke('set_relay_config', { url, secret, enabled: true });
 }
 
+export function pairRelay(code: string): Promise<void> {
+  return invoke('pair_relay', { code });
+}
+
 // commands.rs request_pin_widget() — Android: prompt to pin the home-screen widget
 export function requestPinWidget(): Promise<boolean> {
   return invoke('request_pin_widget');

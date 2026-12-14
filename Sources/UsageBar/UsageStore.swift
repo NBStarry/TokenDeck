@@ -12,6 +12,8 @@ final class UsageStore: ObservableObject {
     @Published private(set) var activeAlertCount = 0
     @Published private(set) var activeAlertSummary: String?
     @Published private(set) var highestActiveSeverity: AlertSeverity?
+    // 告警计数所属的首卡；订阅方据此丢弃 willSet 期间与 states 不一致的中间值。
+    @Published private(set) var activeAlertCardID: String?
 
     private var timer: Timer?
     private var lastAlertAtByKey: [String: Date] = [:]
@@ -59,7 +61,8 @@ final class UsageStore: ObservableObject {
             try dependencies.switchCredentials(creds)
             synchronizeCurrentAccount()
             guard currentAccountID == id else { throw CodexAccountSwitcher.SwitchError.changed }
-            accountNotice = "已切换。请新开或重新打开 Codex CLI 会话使用该账号。"
+            let orderNotice = accountNotice
+            accountNotice = "已切换。请新开或重新打开 Codex CLI 会话使用该账号。" + (orderNotice.map { " " + $0 } ?? "")
             Task { await refresh() }
             return true
         } catch {
@@ -88,7 +91,28 @@ final class UsageStore: ObservableObject {
         for id in [previous, currentAccountID].compactMap({ $0 }) { generations[id] = UUID() }
         rebuildStates()
         refreshActiveAlertsFromCurrentStates()
+        // Only a confirmed A→B identity change reorders; token renewal and unreadable credentials never do.
+        if let previous, let current = currentAccountID, previous != current {
+            promoteCurrentAccountCard(current)
+        }
         return true
+    }
+
+    private func promoteCurrentAccountCard(_ id: String) {
+        guard states.contains(where: { $0.id == id }) else {
+            accountNotice = "当前账号卡未展示：Codex 渠道已停用，未自动启用。"
+            return
+        }
+        guard states.first?.id != id || !config.cardOrder.contains(id) else { return }
+        var seen = Set<String>()
+        var order = (config.cardOrder + states.map(\.id)).filter { seen.insert($0).inserted }
+        order.removeAll { $0 == id }
+        order.insert(id, at: 0)
+        var next = config
+        next.cardOrder = order
+        if !applyConfig(next) {
+            accountNotice = "已切换为 \(accountName(id))，但卡片顺序未保存。"
+        }
     }
 
     func addCurrentAccount() {
@@ -442,7 +466,7 @@ final class UsageStore: ObservableObject {
         case .success(let usage):
             dependencies.writeCache(usage, id)
             states[idx].status = .ok(usage, fetchedAt: Date())
-            updateAlerts(for: states[idx].config, usage: usage, sendNotifications: true)
+            updateAlerts(for: states[idx].config, usage: usage, sendNotifications: states.first?.id == id)
         case .failure(let msg):
             if let cached = dependencies.readCache(id) {
                 states[idx].status = .stale(cached.usage, cachedAt: cached.ts, error: msg)
@@ -455,8 +479,7 @@ final class UsageStore: ObservableObject {
 
     private func updateAlerts(for service: ServiceConfig, usage: Usage, sendNotifications: Bool) {
         let alerts = config.alerts
-        guard alerts.enabled, service.category == .subscription,
-              service.fetcher != .codexWham || service.id == currentAccountID else {
+        guard alerts.enabled, service.category == .subscription else {
             activeAlertsByService[service.id] = [:]
             publishActiveAlerts()
             return
@@ -471,6 +494,8 @@ final class UsageStore: ObservableObject {
         let now = Date()
         var active: [String: AlertSeverity] = [:]
         for window in usage.windows {
+            // NaN 经 min/max 后会在 Int(...) 文案转换处崩溃。
+            guard window.pct.isFinite else { continue }
             // 每个窗口用各自独立的阈值 / 规则 / 开关。
             let wcfg = alerts.config(for: window.kind)
             guard wcfg.enabled else { continue }
@@ -519,10 +544,14 @@ final class UsageStore: ObservableObject {
     }
 
     private func publishActiveAlerts() {
-        let severities = activeAlertsByService.values.flatMap { $0.values }
+        // 菜单栏角标只反映首卡；其他卡片的命中保留在字典中供换卡后即时重算。
+        let firstID = states.first?.id
+        let severities = firstID.map { Array((activeAlertsByService[$0] ?? [:]).values) } ?? []
         activeAlertCount = severities.count
         activeAlertSummary = severities.isEmpty ? nil : "\(severities.count) 个用量告警"
         highestActiveSeverity = severities.max()
+        // 最后发布：订阅方看到 cardID 匹配时，计数与严重度已是该卡的值。
+        activeAlertCardID = firstID
     }
 
     private func alertRuleMatches(_ rule: UsageAlertRule, usagePct: Double,

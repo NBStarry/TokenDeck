@@ -21,6 +21,7 @@ pub enum FetcherKind {
     NewApi,
     Deepseek,
     Yicloud,
+    PhanthyCode,
     Unsupported,
 }
 
@@ -75,7 +76,12 @@ pub struct UsageAlertConfig {
     #[serde(default = "default_cooldown_seconds")]
     pub cooldown_seconds: i64,
     #[serde(default)]
+    #[serde(alias = "serviceIDs")]
     pub service_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<serde_json::Value>,
     #[serde(default)]
     pub windows: Option<Vec<String>>,
 }
@@ -89,6 +95,8 @@ impl Default for UsageAlertConfig {
             pace_multiplier: default_pace_multiplier(),
             cooldown_seconds: default_cooldown_seconds(),
             service_ids: None,
+            five_hour: None,
+            weekly: None,
             windows: None,
         }
     }
@@ -365,9 +373,21 @@ pub struct ApiBalance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiInfo {
+    pub quotas: Option<Vec<EnvironmentQuota>>,
     pub balances: Option<Vec<ApiBalance>>,
     pub is_available: Option<bool>,
     pub models: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentQuota {
+    pub id: String,
+    pub name: String,
+    pub used: f64,
+    pub remaining: f64,
+    pub total: f64,
+    pub resets_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,6 +405,21 @@ pub struct ResetCredits {
     pub credits: Option<Vec<ResetCredit>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodexCredits {
+    pub balance: Option<f64>,
+    pub unlimited: bool,
+}
+
+impl CodexCredits {
+    pub fn parse(value: &serde_json::Value) -> Option<Self> {
+        let raw = value.as_object()?;
+        let balance = raw.get("balance").and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+            .filter(|n| n.is_finite() && *n >= 0.0);
+        Some(Self { balance, unlimited: raw.get("unlimited").and_then(|v| v.as_bool()).unwrap_or(false) })
+    }
+}
+
 // 一个服务的归一化用量。windows 用于用量窗口型(Claude/Codex),balance 用于余额型(PhanRouter)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,6 +429,7 @@ pub struct Usage {
     pub balance: Option<BalanceInfo>,
     pub api_info: Option<ApiInfo>,
     pub reset_credits: Option<ResetCredits>,
+    pub codex_credits: Option<CodexCredits>,
 }
 
 #[cfg(test)]

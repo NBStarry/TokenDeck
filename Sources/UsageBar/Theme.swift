@@ -16,6 +16,18 @@ extension Color {
 }
 
 enum Theme {
+    static func brandColor(_ fetcher: FetcherKind, fallback: String, isPhanRouter: Bool = false) -> Color {
+        switch fetcher {
+        case .codexWham: return .white
+        case .claudeOAuth: return Color(hex: "#D97757")
+        case .phanthyCode: return Color(hex: "#27BFAE")
+        case .deepseek: return Color(hex: "#4176E6")
+        case .openRouter: return Color(hex: "#7624F4")
+        case .yicloud: return Color(hex: "#8B5CF6")
+        case .newAPI: return isPhanRouter ? Color(hex: "#614AFC") : Color(hex: fallback)
+        case .unsupported: return Color(hex: fallback)
+        }
+    }
     // 进度条阈值色:<75 绿 / 75–90 琥珀 / ≥90 红。
     static func barColor(_ pct: Double) -> Color {
         if pct >= 90 { return Color(hex: "#F85149") }
@@ -41,6 +53,11 @@ enum Theme {
 
 // 时间格式辅助。
 enum TimeFmt {
+    static func resetLabel(_ date: Date, now: Date = Date()) -> String {
+        let minutes = max(0, Int(date.timeIntervalSince(now) / 60))
+        let countdown = minutes >= 60 ? "\(minutes / 60)小时\(minutes % 60)分后" : "\(minutes)分后"
+        return "重置 " + date.formatted(.dateTime.month().day().hour().minute()) + " · " + countdown
+    }
     static func hm(_ date: Date?) -> String? {
         guard let date else { return nil }
         let f = DateFormatter()

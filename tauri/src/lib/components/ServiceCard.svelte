@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { creditText, creditInline } from '$lib/codexCredits';
   import { cardSummary } from '$lib/cardSummary';
   import type { ServiceSnapshot, UsageWindow, Usage } from '$lib/types';
   import { barColor, hm, resetCountdown } from '$lib/theme';
@@ -15,6 +16,7 @@
   const config = $derived(snapshot.config);
   const status = $derived(snapshot.status);
   const display = $derived(config.display);
+  const showCredits = $derived(config.fetcher === 'codexWham' && display.balance);
   const accent = $derived(config.accent);
 
   const storageKey = $derived('cardCollapsed.' + config.id);
@@ -29,7 +31,7 @@
     try { localStorage.setItem(storageKey, String(collapsed)); }
     catch { /* Keep the current interaction usable when storage is unavailable. */ }
   }
-  const summary = $derived(cardSummary(status, display));
+  const summary = $derived(cardSummary(status, display, config.fetcher === 'codexWham'));
   const warning = $derived(status.kind === 'stale' ? '缓存 · ' + status.error : status.kind === 'error' ? status.message : null);
 
   // Extract plan from usage for ok/stale states
@@ -87,14 +89,15 @@
       {:else}
         {@const visible = visibleWindows(status.usage)}
         {#if visible.length === 0}
-          <span class="sub-gray" style="font-size: 12px;">无可展示内容</span>
+          <span class="empty-content sub-gray" style="font-size: 12px;" title={showCredits ? creditText(status.usage.codexCredits) : undefined}>{showCredits ? creditInline(status.usage.codexCredits) : '无可展示内容'}</span>
         {:else}
           <div class="windows">
-            {#each visible as w}
+            {#each visible as w, index}
               {@const pct = Math.min(100, Math.max(0, w.pct))}
               <div class="window-item">
                 <div class="window-header">
                   <span class="label-gray" style="font-size: 11px;">{w.label}</span>
+                  {#if index === 0 && showCredits}<span class="codex-credits" title={creditText(status.usage.codexCredits)} aria-label={creditText(status.usage.codexCredits)}>{creditInline(status.usage.codexCredits)}</span>{/if}
                   <span style="font-size: 11px; font-weight: 600; color: {barColor(pct)};">{Math.round(pct)}%</span>
                 </div>
                 <ProgressBar {pct} />
@@ -124,14 +127,15 @@
       {:else}
         {@const visible = visibleWindows(status.usage)}
         {#if visible.length === 0}
-          <span class="sub-gray" style="font-size: 12px;">无可展示内容</span>
+          <span class="empty-content sub-gray" style="font-size: 12px;" title={showCredits ? creditText(status.usage.codexCredits) : undefined}>{showCredits ? creditInline(status.usage.codexCredits) : '无可展示内容'}</span>
         {:else}
           <div class="windows">
-            {#each visible as w}
+            {#each visible as w, index}
               {@const pct = Math.min(100, Math.max(0, w.pct))}
               <div class="window-item">
                 <div class="window-header">
                   <span class="label-gray" style="font-size: 11px;">{w.label}</span>
+                  {#if index === 0 && showCredits}<span class="codex-credits" title={creditText(status.usage.codexCredits)} aria-label={creditText(status.usage.codexCredits)}>{creditInline(status.usage.codexCredits)}</span>{/if}
                   <span style="font-size: 11px; font-weight: 600; color: {barColor(pct)};">{Math.round(pct)}%</span>
                 </div>
                 <ProgressBar {pct} />
@@ -247,6 +251,10 @@
   justify-content: space-between;
   align-items: center;
 }
+
+.empty-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.window-header > span:not(.codex-credits) { flex-shrink: 0; }
+.codex-credits { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 10px; line-height: 1; color: #8E8E93; margin: 0 6px; }
 
 .footer-ok {
   display: flex;

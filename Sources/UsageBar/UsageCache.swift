@@ -29,6 +29,10 @@ enum UsageCache {
              "pct": w.pct,
              "resetAt": w.resetAt.map { iso.string(from: $0) } ?? NSNull()]
         }
+        if let credits = usage.codexCredits, let encoded = try? JSONEncoder().encode(credits),
+           let value = try? JSONSerialization.jsonObject(with: encoded) {
+            obj["codexCredits"] = value
+        }
         if let credits = usage.resetCredits, let encoded = try? JSONEncoder().encode(credits),
            let value = try? JSONSerialization.jsonObject(with: encoded) {
             obj["resetCredits"] = value
@@ -89,7 +93,8 @@ enum UsageCache {
         guard !windows.isEmpty else { return nil }
         let credits = obj["resetCredits"].flatMap { try? JSONSerialization.data(withJSONObject: $0) }
             .flatMap { try? JSONDecoder().decode(ResetCredits.self, from: $0) }
-        return Cached(usage: Usage(plan: plan, windows: windows, resetCredits: credits), ts: ts)
+        return Cached(usage: Usage(plan: plan, windows: windows, resetCredits: credits,
+                                  codexCredits: CodexCredits.parse(obj["codexCredits"])), ts: ts)
     }
 
     private static func num(_ value: Any?) -> Double? {

@@ -60,10 +60,21 @@ pub struct ServiceSnapshot {
 pub struct RelayPayload {
     pub ts: Option<String>,
     pub services: Vec<ServiceSnapshot>,
+    #[serde(default)]
+    pub config: Option<RelayDisplayConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayDisplayConfig {
+    pub refresh_seconds: i64,
+    pub alerts: crate::models::UsageAlertConfig,
+    pub services: Vec<ServiceConfig>,
 }
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
+    pub relay_operation: tokio::sync::Mutex<()>,
     pub statuses: Mutex<HashMap<String, ServiceStatus>>,
     pub last_alert_at: Mutex<HashMap<String, DateTime<Utc>>>,
     pub active_alert_keys: Mutex<HashMap<String, HashSet<String>>>,
@@ -91,6 +102,7 @@ impl AppState {
         }
         AppState {
             config: Mutex::new(config),
+            relay_operation: tokio::sync::Mutex::new(()),
             statuses: Mutex::new(statuses),
             last_alert_at: Mutex::new(HashMap::new()),
             active_alert_keys: Mutex::new(HashMap::new()),
@@ -274,6 +286,7 @@ impl AppState {
 
     // 全量刷新:对每个 enabled 服务并发取数,逐个 apply,触发通知,emit("usage-updated")。
     pub async fn refresh(&self, app: &AppHandle) {
+        let _operation = self.relay_operation.lock().await;
         // 中转模式:从 Mac 拉快照,跳过本地取数。
         let relay = self.config.lock().unwrap().relay.clone();
         if let Some(r) = relay.filter(|r| r.enabled) {
@@ -283,6 +296,15 @@ impl AppState {
                         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                         .map(|dt| dt.with_timezone(&chrono::Utc))
                         .unwrap_or_else(Utc::now);
+                    {
+                        let mut config = self.config.lock().unwrap();
+                        if config.relay.as_ref() != Some(&r) { return; }
+                        let next = crate::pairing::merged_config(&config, r.clone(), &payload);
+                        if *config != next && config_store::save(&next).is_ok() {
+                            *config = next;
+                            let _ = app.emit("config-updated", ());
+                        }
+                    }
                     self.apply_relay(payload.services);
                     *self.last_updated.lock().unwrap() = Some(lu);
                     #[cfg(mobile)]
@@ -480,7 +502,7 @@ mod tests {
         // 预置缓存
         let u = crate::models::Usage {
             api_info: None,
-            reset_credits: None,
+            reset_credits: None, codex_credits: None,
             plan: Some("Pro".into()),
             windows: vec![crate::models::UsageWindow {
                 label: "周".into(),
