@@ -362,6 +362,10 @@ func makeFetcher(for config: ServiceConfig) -> UsageFetcher? {
 }
 
 func makeFetcher(for serviceID: String) -> UsageFetcher? {
+    // 无头查询无需读写用户配置，也不受卡片开关影响。
+    if AntigravityQuotaFetcher.groupKey(for: serviceID) != nil {
+        return AntigravityQuotaFetcher(serviceID: serviceID)
+    }
     let configured = AppConfigStore.load().services.first { $0.id == serviceID }
         ?? AppConfig.default.services.first { $0.id == serviceID }
     guard let configured else {

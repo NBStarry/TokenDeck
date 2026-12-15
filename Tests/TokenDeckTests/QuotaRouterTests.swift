@@ -268,69 +268,74 @@ final class QuotaRouterTests: XCTestCase {
         XCTAssertEqual(routingObj["producer"] as? String, "tokendeck-macos")
     }
 
-    @MainActor func testHiddenAntigravityCardsStillComputeSSOTRestartHysteresisAndMtimeWatch() async throws {
+    @MainActor func testHiddenAntigravityCardsRefreshBothPoolsAndRestoreSSOTHysteresis() async throws {
         let dir = try makeTempDir("ssot-hidden")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let agURL = dir.appendingPathComponent("quota-snapshots.json")
         let statusURL = dir.appendingPathComponent("routing-status.json")
         let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-        func writeAG(gem5hRem: Double, gemWkRem: Double, obs: Date) throws {
-            let obj: [String: Any] = [
-                "hidden-acct@example.invalid": [
-                    "email": "hidden-acct@example.invalid",
-                    "observedAt": Int(obs.timeIntervalSince1970 * 1000),
-                    "buckets": [
-                        ["groupKey": "gemini", "window": "5h", "remainingPercent": gem5hRem,
-                         "resetTimeMs": Int((now.timeIntervalSince1970 + 3600) * 1000)],
-                        ["groupKey": "gemini", "window": "weekly", "remainingPercent": gemWkRem,
-                         "resetTimeMs": Int((now.timeIntervalSince1970 + 5 * 86400) * 1000)],
-                    ],
-                ],
-            ]
-            try JSONSerialization.data(withJSONObject: obj).write(to: agURL, options: .atomic)
+        actor Loader {
+            var calls = 0
+
+            func load(at now: Date) -> AntigravityLoadResult {
+                calls += 1
+                guard calls <= 3 else { return .failure("暂时不可用") }
+                let remaining = [5.0, 18.0, 80.2][calls - 1]
+                let gemini = AntigravityPoolSnapshot(groupKey: "gemini",
+                    fiveHour: .init(remainingPercent: remaining, resetAt: now.addingTimeInterval(3600)),
+                    weekly: .init(remainingPercent: 70, resetAt: now.addingTimeInterval(5 * 86400)))
+                let claude = AntigravityPoolSnapshot(groupKey: "claude",
+                    fiveHour: .init(remainingPercent: 100, resetAt: nil), weekly: nil)
+                return .loaded(.init(observedAt: now, isStale: false, gemini: gemini, claude: claude))
+            }
         }
-
-        // 先写入 CRITICAL（rem5h = 5%）
-        try writeAG(gem5hRem: 5.0, gemWkRem: 80.0, obs: now)
-
+        let loader = Loader()
+        let clock = MutableClock(now)
         var deps = UsageDependencies()
         deps.currentCredentials = { .missingFile }
-        deps.readCache = { _ in nil }
-        deps.writeCache = { _, _ in }
+        deps.readCache = { _ in XCTFail("不应读取隐藏卡缓存"); return nil }
+        deps.writeCache = { _, _ in XCTFail("不应写入隐藏卡缓存") }
         deps.saveConfig = { _ in }
         deps.notify = { _, _ in }
-        deps.fetch = { _, _ in .failure("unused") }
+        deps.fetch = { _, _ in XCTFail("隐藏卡不应逐卡取数"); return .failure("unused") }
+        let cfg = AppConfig(refreshSeconds: 300, services: AppConfig.antigravityDefaultServices(enabled: false))
+        func makeStore() -> UsageStore {
+            UsageStore(config: cfg, dependencies: deps, antigravityLoader: { force in
+                XCTAssertFalse(force)
+                return await loader.load(at: clock.now())
+            }, routingStatusURL: statusURL, now: { clock.now() })
+        }
 
-        // Antigravity 两张卡在 UI 中均隐藏（enabled: false）
-        let cfg = AppConfig(refreshSeconds: 300, services: [
-            ServiceConfig(id: "antigravity-gemini", title: "Gemini", accent: "#669DF6",
-                          enabled: false, category: .subscription, fetcher: .antigravityLocal),
-            ServiceConfig(id: "antigravity-claude", title: "AGY Claude", accent: "#E88B6B",
-                          enabled: false, category: .subscription, fetcher: .antigravityLocal),
-        ])
-
-        let store1 = UsageStore(config: cfg, dependencies: deps, antigravitySnapshotURL: agURL, routingStatusURL: statusURL, now: { now })
+        let store1 = makeStore()
         await store1.refresh()
         XCTAssertTrue(store1.states.isEmpty) // UI 卡片确实隐藏
         XCTAssertEqual(store1.routingSnapshot?.pools.gemini.available, true)
         XCTAssertEqual(store1.routingSnapshot?.pools.gemini.tier, .critical)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: statusURL.path))
+        XCTAssertEqual(QuotaRouter.loadPersisted(from: statusURL)?.pools.claude.unstarted5h, true)
 
-        // 重启新 UsageStore，将 rem5h 改为 18%（处于 CRITICAL 滞回区 <=25%），验证从磁盘恢复滞回基态！
-        try writeAG(gem5hRem: 18.0, gemWkRem: 80.0, obs: now.addingTimeInterval(30))
-        let store2 = UsageStore(config: cfg, dependencies: deps, antigravitySnapshotURL: agURL, routingStatusURL: statusURL, now: { now.addingTimeInterval(60) })
+        // 重启后 rem5h = 18%，处于 CRITICAL 滞回区。
+        clock.advance(by: 60)
+        let store2 = makeStore()
         await store2.refresh()
         XCTAssertEqual(store2.routingSnapshot?.pools.gemini.tier, .critical, "Restart must restore CRITICAL hysteresis from persisted routing-status.json")
         XCTAssertEqual(store2.routingSnapshot?.pools.gemini.prevTier, .critical)
 
-        // 模拟 30s mtime 监听：写入新文件（rem5h 恢复至 80%，remWk 70% 对应 NORMAL）后调用 checkAntigravitySnapshotChange()
-        XCTAssertFalse(store2.checkAntigravitySnapshotChange()) // 未变动返回 false
-        try writeAG(gem5hRem: 80.0, gemWkRem: 70.0, obs: now.addingTimeInterval(120))
-        // 确保 mtime 不同
-        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(125)], ofItemAtPath: agURL.path)
-        XCTAssertTrue(store2.checkAntigravitySnapshotChange())
-        XCTAssertEqual(store2.routingSnapshot?.pools.gemini.tier, .normal)
+        clock.advance(by: 60)
+        await store2.refresh()
+        store2.recomputeRouting(persist: true)
+        let refreshed = try XCTUnwrap(QuotaRouter.loadPersisted(from: statusURL))
+        XCTAssertEqual(refreshed.pools.gemini.tier, .normal)
+        XCTAssertEqual(refreshed.pools.gemini.rem5h, 80.2)
+        XCTAssertEqual(refreshed.sources.antigravityObservedAt, QuotaRouter.formatISO(clock.now()))
+
+        clock.advance(by: 60)
+        await store2.refresh()
+        let stale = try XCTUnwrap(QuotaRouter.loadPersisted(from: statusURL))
+        XCTAssertTrue(stale.pools.gemini.stale)
+        XCTAssertTrue(stale.pools.claude.stale)
+        XCTAssertEqual(stale.sources.antigravityObservedAt, refreshed.sources.antigravityObservedAt)
+        let count = await loader.calls
+        XCTAssertEqual(count, 4, "每轮一次，重算不应额外取数")
     }
 
     @MainActor func testUsageStoreTimerPreservationPopoverCooldownStatFastPathBgKeychainAndAlerts() async throws {

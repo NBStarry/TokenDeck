@@ -11,35 +11,34 @@ enum AppConfigStore {
     }
 
     static func load() -> AppConfig {
-        load(configURL: configURL, antigravitySnapshotURL: AntigravityQuotaFetcher.defaultSnapshotURL)
+        load(configURL: configURL)
     }
 
     static func load(
         configURL: URL,
-        antigravitySnapshotURL: URL = AntigravityQuotaFetcher.defaultSnapshotURL
+        agyAvailable: Bool = AntigravityQuotaFetcher.findExecutable() != nil
     ) -> AppConfig {
         let fm = FileManager.default
-        let antigravityExists = fm.fileExists(atPath: antigravitySnapshotURL.path)
 
         if fm.fileExists(atPath: configURL.path) {
             if let data = try? Data(contentsOf: configURL),
                var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
                 addPhanthyIfNeeded(&cfg)
-                ensureBuiltInAntigravityServices(&cfg, defaultEnabled: antigravityExists)
+                ensureBuiltInAntigravityServices(&cfg, defaultEnabled: agyAvailable)
                 return cfg
             }
             // 配置存在但损坏：保留 .bak 备份，绝不静默覆盖原文件。
             backupCorruptedConfig(at: configURL)
             var fallback = AppConfig.default
             addPhanthyIfNeeded(&fallback)
-            ensureBuiltInAntigravityServices(&fallback, defaultEnabled: antigravityExists)
+            ensureBuiltInAntigravityServices(&fallback, defaultEnabled: agyAvailable)
             return fallback
         }
 
         // 文件确实不存在：写入默认配置并返回。
         var def = AppConfig.default
         addPhanthyIfNeeded(&def)
-        ensureBuiltInAntigravityServices(&def, defaultEnabled: antigravityExists)
+        ensureBuiltInAntigravityServices(&def, defaultEnabled: agyAvailable)
         try? save(def, to: configURL)
         return def
     }

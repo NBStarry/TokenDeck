@@ -566,9 +566,11 @@ final class CardCollapseTests: XCTestCase {
         XCTAssertEqual(ServiceCardView.summary(.ok(agyGemini, fetchedAt: now), display: display), "5 小时 10% / 周 10%")
         XCTAssertEqual(ServiceCardView.collapsedQuotaBriefs(.ok(agyGemini, fetchedAt: now), display: display, detectUnstarted: true).map(\.valueText), ["10%", "10%"])
 
-        // Antigravity 缺快照中性提示
-        let neutral = Usage(plan: nil, windows: [], neutralNotice: "未检测到 Antigravity 本地快照")
-        XCTAssertEqual(ServiceCardView.summary(.ok(neutral, fetchedAt: now), display: display), "未检测到快照")
+        // 缺少 CLI 和仅缺少一个池的额度不能混为一谈。
+        let neutral = Usage(neutralNotice: AntigravityQuotaFetcher.missingNotice)
+        XCTAssertEqual(ServiceCardView.summary(.ok(neutral, fetchedAt: now), display: display), "未检测到 agy CLI")
+        let missingPool = Usage(neutralNotice: "agy 暂未返回该池额度")
+        XCTAssertEqual(ServiceCardView.summary(.ok(missingPool, fetchedAt: now), display: display), "暂无额度数据")
         XCTAssertTrue(ServiceCardView.hasVisibleSubscriptionBody(usage: neutral, display: display, fetcher: .antigravityLocal))
 
         // Codex 隐藏 5h + 周但保留 credits 时不误报「无可展示内容」

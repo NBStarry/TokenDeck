@@ -318,8 +318,8 @@ struct ServiceCardView: View {
             return display.balance ? [part("余" + balance.currency), part(money(balance.balance), color: accent)]
                 : [part("余额已隐藏", color: Theme.subGray, size: 12)]
         }
-        if usage.neutralNotice != nil && usage.windows.isEmpty {
-            return [part("未检测到快照", color: Theme.subGray)]
+        if let notice = usage.neutralNotice, usage.windows.isEmpty {
+            return [part(notice == AntigravityQuotaFetcher.missingNotice ? "未检测到 agy CLI" : "暂无额度数据", color: Theme.subGray)]
         }
         let windows = usage.windows.filter { $0.kind == .fiveHour ? display.fiveHour : display.weekly }
         if windows.isEmpty {
@@ -379,7 +379,7 @@ struct ServiceCardView: View {
         }
     }
 
-    // 按数据形态选择渲染:API 额度/余额、中性提示(Antigravity 缺快照)或用量窗口型(Claude/Codex/Gemini)。
+    // 按数据形态选择渲染:API 额度/余额、中性提示或用量窗口型(Claude/Codex/Gemini)。
     @ViewBuilder
     private func usageBody(_ usage: Usage) -> some View {
         if let info = usage.apiInfo {
@@ -520,12 +520,9 @@ struct ServiceCardView: View {
     }
 
     private func footerStale(_ cachedAt: Date?) -> some View {
-        let prefix = runtime.config.fetcher == .antigravityLocal
-            ? "⚠ 本地快照较旧"
-            : "⚠ 刷新失败,显示上次结果"
-        return HStack {
+        HStack {
             Spacer()
-            Text(prefix + (TimeFmt.hm(cachedAt).map { " · \($0)" } ?? ""))
+            Text("⚠ 刷新失败,显示上次结果" + (TimeFmt.hm(cachedAt).map { " · \($0)" } ?? ""))
                 .font(.system(size: 10)).foregroundColor(Theme.amber)
                 .multilineTextAlignment(.trailing)
         }

@@ -27,16 +27,14 @@ final class UsageStore: ObservableObject {
     @Published private(set) var accountNotice: String?
     private var currentCredentials: CredentialStore.CodexCreds?
     private var identityTimer: Timer?
-    private var antigravityWatchTimer: Timer?
     private let dependencies: UsageDependencies
-    private let usesDefaultDependencies: Bool
-    private let antigravitySnapshotURL: URL?
+    private let antigravityLoader: @Sendable (_ forceRefresh: Bool) async -> AntigravityLoadResult
+    private var latestAntigravity: AntigravityLocalSnapshot?
     private let routingStatusURL: URL?
     private let asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)?
     private let codexAuthFingerprintProvider: (() -> FileFingerprint)?
     private let now: @Sendable () -> Date
     private var lastCodexAuthFingerprint: FileFingerprint?
-    private var lastAntigravityFingerprint: FileFingerprint?
     private var lastNetworkRefreshAt: Date?
     private var previousRoutingState: QuotaRouter.PreviousState?
     private var generations: [String: UUID] = [:]
@@ -95,20 +93,22 @@ final class UsageStore: ObservableObject {
     init(
         config: AppConfig,
         dependencies: UsageDependencies? = nil,
-        antigravitySnapshotURL: URL? = nil,
+        antigravityLoader: (@Sendable (Bool) async -> AntigravityLoadResult)? = nil,
         routingStatusURL: URL? = nil,
         asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)? = nil,
         codexAuthFingerprint: (() -> FileFingerprint)? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.processName == "xctest"
         let hasCustomDependencies = (dependencies != nil)
 
         self.config = config
         self.dependencies = dependencies ?? UsageDependencies()
-        self.usesDefaultDependencies = !hasCustomDependencies
-        self.antigravitySnapshotURL = antigravitySnapshotURL
-            ?? ((!hasCustomDependencies && !isRunningTests) ? AntigravityQuotaFetcher.defaultSnapshotURL : nil)
+        self.antigravityLoader = antigravityLoader ?? { forceRefresh in
+            guard !hasCustomDependencies, !isRunningTests else { return .missingCLI }
+            return await AntigravityQuotaClient.shared.load(forceRefresh: forceRefresh)
+        }
         self.routingStatusURL = routingStatusURL
             ?? ((!hasCustomDependencies && !isRunningTests) ? QuotaRouter.defaultStatusURL : nil)
         self.asyncSavedCredentials = asyncSavedCredentials
@@ -129,9 +129,6 @@ final class UsageStore: ObservableObject {
             self.routingSnapshot = persisted
         }
 
-        if let agURL = self.antigravitySnapshotURL {
-            self.lastAntigravityFingerprint = FileFingerprint.measure(at: agURL)
-        }
         if let fpProvider = self.codexAuthFingerprintProvider {
             self.lastCodexAuthFingerprint = fpProvider()
         }
@@ -297,16 +294,6 @@ final class UsageStore: ObservableObject {
         idTimer.tolerance = 1.0
         RunLoop.main.add(idTimer, forMode: .common)
         identityTimer = idTimer
-
-        // 轻量 30s stat() 监听 quota-snapshots.json mtime 变化，零网络秒刷本地 Antigravity 与 SSOT。
-        let agTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.checkAntigravitySnapshotChange()
-            }
-        }
-        agTimer.tolerance = 5.0
-        RunLoop.main.add(agTimer, forMode: .common)
-        antigravityWatchTimer = agTimer
     }
 
     func setShowRoutingCard(_ show: Bool) {
@@ -543,12 +530,24 @@ final class UsageStore: ObservableObject {
         synchronizeCurrentAccount()
         guard canRefreshService(id), let runtime = states.first(where: { $0.id == id }),
               let generation = generations[id] else { return }
-        refreshingServiceIDs.insert(id)
+        let isAntigravity = runtime.config.fetcher == .antigravityLocal
+        let targets = isAntigravity ? antigravityCards : [(id: id, generation: generation)]
+        refreshingServiceIDs.formUnion(targets.map(\.id))
         defer {
-            refreshingServiceIDs.remove(id)
+            refreshingServiceIDs.subtract(targets.map(\.id))
             if refreshingServiceIDs.isEmpty && refreshAgain {
                 Task { await refresh() }
             }
+        }
+        if isAntigravity {
+            // 单卡强刷同时更新可见兄弟卡，路由始终使用同一次观测的两个池。
+            let result = await antigravityLoader(true)
+            guard !Task.isCancelled else { return }
+            if synchronizeCurrentAccount() { refreshAgain = true }
+            applyAntigravity(result, to: targets)
+            lastUpdated = now()
+            recomputeRouting(persist: true)
+            return
         }
         let credentials: CredentialStore.CodexCreds?
         if runtime.config.fetcher == .codexWham {
@@ -562,7 +561,7 @@ final class UsageStore: ObservableObject {
         } else {
             credentials = nil
         }
-        let outcome = await executeFetch(config: runtime.config, credentials: credentials)
+        let outcome = await dependencies.fetch(runtime.config, credentials)
         if synchronizeCurrentAccount() { refreshAgain = true }
         guard generations[id] == generation else { return }
         apply(outcome, to: id)
@@ -589,11 +588,8 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// 弹窗打开时的轻量刷新：
-    /// - 总是零网络秒刷本地 Antigravity 快照并更新路由状态；
-    /// - 在 20s 冷却期内且无错误/无切号时跳过网络全刷。
+    /// 在 20s 冷却期内且无错误/无切号时跳过网络全刷。
     func refreshOnPopoverOpen(accountChanged: Bool = false, cooldownSeconds: TimeInterval = 20) async {
-        refreshLocalAntigravity(force: true)
         if shouldPerformNetworkRefreshOnPopoverOpen(accountChanged: accountChanged, cooldownSeconds: cooldownSeconds) {
             await refresh()
         }
@@ -604,7 +600,6 @@ final class UsageStore: ObservableObject {
         guard let lastNetworkRefreshAt else { return true }
         if now().timeIntervalSince(lastNetworkRefreshAt) >= cooldownSeconds { return true }
         return states.contains { rt in
-            guard rt.config.fetcher != .antigravityLocal else { return false }
             switch rt.status {
             case .error, .loading:
                 return true
@@ -616,38 +611,29 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    /// 轻量 stat() 检查 quota-snapshots.json mtime 变化；仅变化时重刷本地 Antigravity 与 SSOT。
-    @discardableResult
-    func checkAntigravitySnapshotChange() -> Bool {
-        guard let url = antigravitySnapshotURL else { return false }
-        let fp = FileFingerprint.measure(at: url)
-        guard fp != lastAntigravityFingerprint else { return false }
-        lastAntigravityFingerprint = fp
-        refreshLocalAntigravity(force: true)
-        return true
+    private var antigravityCards: [(id: String, generation: UUID)] {
+        states.compactMap { runtime in
+            guard runtime.config.fetcher == .antigravityLocal, let generation = generations[runtime.id] else { return nil }
+            return (runtime.id, generation)
+        }
     }
 
-    /// 零网络秒刷本地 Antigravity 卡片并重算 SSOT。
-    func refreshLocalAntigravity(force: Bool = false) {
-        guard let url = antigravitySnapshotURL else { return }
-        let fp = FileFingerprint.measure(at: url)
-        if !force && fp == lastAntigravityFingerprint { return }
-        lastAntigravityFingerprint = fp
-
-        let clock = now
-        var touchedCard = false
-        for rt in states where rt.config.fetcher == .antigravityLocal {
-            let outcome = AntigravityQuotaFetcher(serviceID: rt.id, snapshotURL: url, now: clock).fetchSync()
-            apply(outcome, to: rt.id)
-            touchedCard = true
+    private func applyAntigravity(_ result: AntigravityLoadResult, to cards: [(id: String, generation: UUID)]) {
+        switch result {
+        case .loaded(let snapshot): latestAntigravity = snapshot
+        case .missingCLI: latestAntigravity = nil
+        case .failure: latestAntigravity?.isStale = true
         }
-        if touchedCard {
-            lastUpdated = now()
+        for (id, generation) in cards where generations[id] == generation {
+            apply(AntigravityQuotaFetcher.outcome(for: id, from: result), to: id)
         }
-        recomputeRouting(persist: true)
     }
 
     func refresh() async {
+        enum RefreshResult {
+            case service(String, UUID, FetchOutcome)
+            case antigravity(AntigravityLoadResult)
+        }
         synchronizeCurrentAccount()
         guard !isRefreshing, refreshingServiceIDs.isEmpty else { refreshAgain = true; return }
         isRefreshing = true
@@ -656,11 +642,11 @@ final class UsageStore: ObservableObject {
             refreshAgain = false
             let fetch = dependencies.fetch
             let bgLoader = asyncSavedCredentials
-            let agURL = antigravitySnapshotURL
-            let useDirectAG = usesDefaultDependencies
-            let clock = now
+            let cards = antigravityCards
+            let hasAntigravity = config.services.contains { $0.fetcher == .antigravityLocal }
 
-            let jobs = states.map { rt -> (ServiceConfig, CredentialStore.CodexCreds?, Bool, UUID) in
+            let otherServices = states.filter { $0.config.fetcher != .antigravityLocal }
+            let jobs = otherServices.map { rt -> (ServiceConfig, CredentialStore.CodexCreds?, Bool, UUID) in
                 if rt.config.fetcher == .codexWham {
                     if rt.id == currentAccountID {
                         return (rt.config, currentCredentials, false, generations[rt.id]!)
@@ -672,8 +658,12 @@ final class UsageStore: ObservableObject {
                 }
                 return (rt.config, nil, false, generations[rt.id]!)
             }
-            refreshingServiceIDs = Set(jobs.map { $0.0.id })
-            await withTaskGroup(of: (String, UUID, FetchOutcome).self) { group in
+            refreshingServiceIDs = Set(states.map(\.id))
+            await withTaskGroup(of: RefreshResult.self) { group in
+                // 两池共占一个并发槽位，卡片都隐藏时仍为路由取数。
+                if hasAntigravity {
+                    group.addTask { [antigravityLoader] in .antigravity(await antigravityLoader(false)) }
+                }
                 var iterator = jobs.makeIterator()
                 func enqueue() {
                     guard let (cfg, preloadedCreds, needsBgCreds, generation) = iterator.next() else { return }
@@ -684,38 +674,29 @@ final class UsageStore: ObservableObject {
                         } else {
                             creds = preloadedCreds
                         }
-                        let outcome: FetchOutcome
-                        if cfg.fetcher == .antigravityLocal, let agURL, useDirectAG {
-                            outcome = await AntigravityQuotaFetcher(serviceID: cfg.id, snapshotURL: agURL, now: clock).fetch()
-                        } else {
-                            outcome = await fetch(cfg, creds)
-                        }
-                        return (cfg.id, generation, outcome)
+                        return .service(cfg.id, generation, await fetch(cfg, creds))
                     }
                 }
-                for _ in 0..<min(4, jobs.count) { enqueue() }
-                for await (id, generation, outcome) in group {
-                    refreshingServiceIDs.remove(id)
+                for _ in 0..<min(hasAntigravity ? 3 : 4, jobs.count) { enqueue() }
+                for await result in group {
                     if synchronizeCurrentAccount() { refreshAgain = true }
-                    if generations[id] == generation { apply(outcome, to: id) }
+                    switch result {
+                    case .antigravity(let outcome):
+                        refreshingServiceIDs.subtract(cards.map(\.id))
+                        if !Task.isCancelled { applyAntigravity(outcome, to: cards) }
+                    case .service(let id, let generation, let outcome):
+                        refreshingServiceIDs.remove(id)
+                        if generations[id] == generation { apply(outcome, to: id) }
+                    }
                     enqueue()
                 }
             }
-            if let agURL {
-                lastAntigravityFingerprint = FileFingerprint.measure(at: agURL)
-            }
+            guard !Task.isCancelled else { return }
             let finishedAt = now()
             lastUpdated = finishedAt
             lastNetworkRefreshAt = finishedAt
             recomputeRouting(persist: true)
         } while refreshAgain
-    }
-
-    private func executeFetch(config: ServiceConfig, credentials: CredentialStore.CodexCreds?) async -> FetchOutcome {
-        if config.fetcher == .antigravityLocal, let agURL = antigravitySnapshotURL, usesDefaultDependencies {
-            return await AntigravityQuotaFetcher(serviceID: config.id, snapshotURL: agURL, now: now).fetch()
-        }
-        return await dependencies.fetch(config, credentials)
     }
 
     private func apply(_ outcome: FetchOutcome, to id: String) {
@@ -751,7 +732,6 @@ final class UsageStore: ObservableObject {
     }
 
     /// 重算三池路由 SSOT 快照，并按需原子落盘到 ~/.cache/usage-dashboard/routing-status.json。
-    /// 即使 UI 隐藏 Antigravity 卡片，仍直接只读 quota-snapshots.json 计算 SSOT。
     func recomputeRouting(persist: Bool = true) {
         let currentNow = now()
         let agInput = resolveAntigravityInput(now: currentNow)
@@ -781,13 +761,14 @@ final class UsageStore: ObservableObject {
     }
 
     private func resolveAntigravityInput(now: Date) -> QuotaRouter.AntigravityInput? {
-        // 优先直接只读本地 quota-snapshots.json：即使 UI 隐藏了 Antigravity 卡，SSOT 依然完整准确。
-        if let url = antigravitySnapshotURL,
-           case .loaded(let local) = AntigravityQuotaFetcher.loadSnapshot(from: url, now: now) {
-            return QuotaRouter.AntigravityInput(snapshot: local)
+        if var snapshot = latestAntigravity {
+            if let observed = snapshot.observedAt, now.timeIntervalSince(observed) > QuotaRouter.staleHours * 3600 {
+                snapshot.isStale = true
+            }
+            return QuotaRouter.AntigravityInput(snapshot: snapshot)
         }
 
-        // 测试/模拟模式下（未注入本地文件 URL），从当前运行态提取 antigravity-gemini / antigravity-claude。
+        // 首次查询完成前，仍可使用已有卡片缓存，不把取整后的数值覆盖到最新双池观测。
         var geminiPool: AntigravityPoolSnapshot?
         var claudePool: AntigravityPoolSnapshot?
         var observedAt: Date?

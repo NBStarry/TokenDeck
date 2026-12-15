@@ -34,141 +34,274 @@ final class AntigravityQuotaTests: XCTestCase {
         return dir
     }
 
-    func testParsesLatestObservedRecordStripsEmailAndDetectsUnstarted5h() throws {
-        let dir = try makeTempDir("agy-parse")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("quota-snapshots.json")
+    private static let usageJSON = #"""
+    {"status":"SUCCESS","command":{"data":{"email":"secret-user@example.invalid","groups":[
+      {"name":"Gemini Models","buckets":[
+        {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.8307,"reset_time":"2026-12-19T22:32:51Z"},
+        {"id":"gemini-5h","window":"5h","remaining_fraction":0.799,"reset_time":"2026-12-15T11:01:02.345Z"}]},
+      {"name":"Claude and GPT models","buckets":[
+        {"id":"3p-weekly","window":"weekly","remaining_fraction":0.767,"reset_time":"2026-12-17T17:08:39Z"},
+        {"id":"3p-5h","window":"5h","remaining_fraction":0.995,"reset_time":null,"token":"private-marker"}]}
+    ]}}}
+    """#
 
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let oldObsMs = Int((now.timeIntervalSince1970 - 3600) * 1000)
-        let newObsMs = Int((now.timeIntervalSince1970 - 120) * 1000)
-        let reset5hMs = Int((now.timeIntervalSince1970 + 1800) * 1000)
-        let resetWkMs = Int((now.timeIntervalSince1970 + 5 * 86400) * 1000)
+    private func executable(in directory: URL, body: String) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("agy")
+        try ("#!/bin/sh\n" + body + "\n").write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url
+    }
 
-        let payload: [String: Any] = [
-            "older-secret-user@example.invalid": [
-                "email": "older-secret-user@example.invalid",
-                "observedAt": oldObsMs,
-                "buckets": [
-                    ["groupKey": "gemini", "window": "5h", "remainingPercent": 10.0, "resetTimeMs": reset5hMs],
-                ],
-            ],
-            "newer-secret-user@example.invalid": [
-                "email": "newer-secret-user@example.invalid",
-                "observedAt": newObsMs,
-                "buckets": [
-                    ["groupKey": "gemini", "window": "5h", "remainingPercent": 79.9, "resetTimeMs": reset5hMs],
-                    ["groupKey": "gemini", "window": "weekly", "remainingFraction": 0.9226, "resetTimeMs": resetWkMs],
-                    ["groupKey": "claude", "window": "5h", "remainingPercent": 100.0, "resetTimeMs": NSNull()],
-                    ["groupKey": "claude", "window": "weekly", "remainingPercent": 98.9, "resetTimeMs": resetWkMs],
-                ],
-            ],
-        ]
-        try JSONSerialization.data(withJSONObject: payload).write(to: file)
-
-        let geminiFetcher = AntigravityQuotaFetcher(serviceID: AntigravityQuotaFetcher.geminiServiceID, snapshotURL: file, now: { now })
-        guard case .success(let gemUsage) = geminiFetcher.fetchSync() else {
-            return XCTFail("Expected Gemini snapshot to succeed")
+    func testOfficialUsageParsesBothPoolsWithoutPIIAndKeepsRelayCompatible() throws {
+        let now = try XCTUnwrap(QuotaRouter.parseISO("2026-12-15T07:00:00Z"))
+        let result = AntigravityQuotaFetcher.parseSnapshot(data: Data(Self.usageJSON.utf8), now: now)
+        guard case .loaded(let snapshot) = result,
+              case .success(let gemUsage) = AntigravityQuotaFetcher.outcome(for: "antigravity-gemini", from: result),
+              case .success(let claUsage) = AntigravityQuotaFetcher.outcome(for: "antigravity-claude", from: result) else {
+            return XCTFail("Expected two usable quota pools")
         }
+        XCTAssertEqual(snapshot.observedAt, now)
+        XCTAssertEqual(try XCTUnwrap(snapshot.gemini?.weekly?.remainingPercent), 83.07, accuracy: 0.0001)
         XCTAssertNil(gemUsage.plan)
         XCTAssertNil(gemUsage.staleMessage)
         XCTAssertNil(gemUsage.neutralNotice)
-        XCTAssertEqual(gemUsage.windows.count, 2)
-        XCTAssertEqual(gemUsage.windows[0].kind, .fiveHour)
-        XCTAssertEqual(gemUsage.windows[0].pct, 20)
+        XCTAssertEqual(gemUsage.windows.map(\.kind), [.fiveHour, .weekly])
+        XCTAssertEqual(gemUsage.windows.map(\.pct), [20, 17])
         XCTAssertFalse(gemUsage.windows[0].isUnstartedFiveHour)
-        XCTAssertEqual(gemUsage.windows[1].kind, .weekly)
-        XCTAssertEqual(gemUsage.windows[1].pct, 8)
-
-        let claudeFetcher = AntigravityQuotaFetcher(serviceID: AntigravityQuotaFetcher.claudeServiceID, snapshotURL: file, now: { now })
-        guard case .success(let claUsage) = claudeFetcher.fetchSync() else {
-            return XCTFail("Expected Claude snapshot to succeed")
-        }
+        XCTAssertEqual(gemUsage.windows[0].resetAt, try XCTUnwrap(QuotaRouter.parseISO("2026-12-15T11:01:02.345Z")))
+        XCTAssertEqual(QuotaRouter.formatISO(gemUsage.windows[1].resetAt), "2026-12-19T22:32:51Z")
         XCTAssertNil(claUsage.plan)
-        XCTAssertEqual(claUsage.windows.count, 2)
-        XCTAssertEqual(claUsage.windows[0].kind, .fiveHour)
-        XCTAssertEqual(claUsage.windows[0].pct, 0)
+        XCTAssertEqual(claUsage.windows.map(\.kind), [.fiveHour, .weekly])
+        XCTAssertEqual(claUsage.windows.map(\.pct), [0, 23])
         XCTAssertNil(claUsage.windows[0].resetAt)
         XCTAssertTrue(claUsage.windows[0].isUnstartedFiveHour)
-        XCTAssertEqual(claUsage.windows[1].pct, 1)
+        XCTAssertEqual(QuotaRouter.formatISO(claUsage.windows[1].resetAt), "2026-12-17T17:08:39Z")
 
-        // 验证输出与 Relay JSON 均不含任何 email / 顶层账号 key
-        let states = [
-            ServiceRuntime(
-                config: ServiceConfig(id: "antigravity-gemini", title: "Gemini", accent: "#669DF6",
-                                      category: .subscription, fetcher: .antigravityLocal),
-                status: .ok(gemUsage, fetchedAt: now)
-            ),
-            ServiceRuntime(
-                config: ServiceConfig(id: "antigravity-claude", title: "AGY Claude", accent: "#E88B6B",
-                                      category: .subscription, fetcher: .antigravityLocal),
-                status: .ok(claUsage, fetchedAt: now)
-            ),
-        ]
-        let relayData = try encodeRelayPayloadJSON(states: states, lastUpdated: now)
+        let cfg = AppConfig(refreshSeconds: 300, services: AppConfig.antigravityDefaultServices(enabled: true))
+        let states = zip(cfg.services, [gemUsage, claUsage]).map { ServiceRuntime(config: $0, status: .ok($1, fetchedAt: now)) }
+        let routing = QuotaRouter.evaluate(antigravity: .init(snapshot: snapshot), codexAccounts: [], currentAccountID: nil, now: now)
+        let relayData = try encodeRelayPayloadJSON(states: states, lastUpdated: now, config: cfg, routing: routing)
         let relayStr = String(decoding: relayData, as: UTF8.self)
         XCTAssertFalse(relayStr.contains("example.invalid"))
         XCTAssertFalse(relayStr.contains("secret-user"))
+        XCTAssertFalse(relayStr.contains("private-marker"))
 
-        // 验证 .antigravityLocal 在中转中映射为 fetcher: "unsupported"
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: relayData) as? [String: Any])
         let services = try XCTUnwrap(obj["services"] as? [[String: Any]])
-        for svc in services {
-            let cfg = try XCTUnwrap(svc["config"] as? [String: Any])
-            XCTAssertEqual(cfg["fetcher"] as? String, "unsupported")
+        let config = try XCTUnwrap(obj["config"] as? [String: Any])
+        let rows = try XCTUnwrap(config["services"] as? [[String: Any]])
+        for list in [services.compactMap { $0["config"] as? [String: Any] }, rows] {
+            XCTAssertEqual(list.compactMap { $0["fetcher"] as? String }, ["unsupported", "unsupported"])
+            XCTAssertEqual(list.compactMap { $0["id"] as? String }, ["antigravity-gemini", "antigravity-claude"])
+        }
+        for service in cfg.services {
+            XCTAssertEqual((makeFetcher(for: service.id) as? AntigravityQuotaFetcher)?.serviceID, service.id)
+            XCTAssertEqual((makeFetcher(for: service) as? AntigravityQuotaFetcher)?.serviceID, service.id)
         }
     }
 
-    @MainActor func testStaleSnapshotOverTwoHoursMarksServiceStatusStale() async throws {
-        let dir = try makeTempDir("agy-stale")
+    func testBucketPrecedenceFallbacksClampingAndInvalidNumbers() throws {
+        let json = #"""
+        {"status":"SUCCESS","command":{"data":{"groups":[
+          {"name":"gEMINI Models","buckets":[
+            {"window":"weekly","remaining_percent":123},
+            {"id":"claude-5h","remaining_fraction":-1},
+            {"id":"gemini-5h","remaining_fraction":0.8051,"remaining_percent":2},
+            {"id":"gemini-5h","remaining_fraction":true},
+            {"id":"gemini-5h","remaining_fraction":"NaN","remaining_percent":"Infinity"},
+            {"id":"gemini-5h","remaining_fraction":null},
+            {"id":"gemini-monthly","remaining_fraction":0.01}]},
+          {"name":"CLAUDE and GPT models","buckets":[
+            {"window":"weekly","remaining_percent":42.5,"reset_time":"invalid"}]}
+        ]}}}
+        """#
+        let result = AntigravityQuotaFetcher.parseSnapshot(data: Data(json.utf8))
+        guard case .success(let gemini) = AntigravityQuotaFetcher.outcome(for: "antigravity-gemini", from: result),
+              case .success(let claude) = AntigravityQuotaFetcher.outcome(for: "antigravity-claude", from: result) else {
+            return XCTFail("Valid buckets should survive malformed siblings")
+        }
+        XCTAssertEqual(gemini.windows.map(\.pct), [19, 0])
+        XCTAssertEqual(claude.windows.map(\.pct), [100, 58])
+        XCTAssertNil(claude.windows.last?.resetAt)
+    }
+
+    func testMalformedAndFailedResponsesNeverReturnRawErrors() {
+        for data in ["not json", "{}", #"{"status":"SUCCESS"}"#,
+                     #"{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"3p-5h","remaining_fraction":false}]}]}}}"#,
+                     Self.usageJSON.replacingOccurrences(of: "SUCCESS", with: "FAILED")] {
+            guard case .failure(let message) = AntigravityQuotaFetcher.parseSnapshot(data: Data(data.utf8)) else {
+                return XCTFail("Malformed/failed response was treated as a quota")
+            }
+            XCTAssertFalse(message.contains("private-marker"))
+            XCTAssertFalse(message.contains("@"))
+        }
+        let auth = Data(#"{"status":"ERROR","message":"UNAUTHENTICATED private-marker"}"#.utf8)
+        XCTAssertEqual(AntigravityQuotaFetcher.parseSnapshot(data: auth), .failure("Antigravity 未登录，请先运行 agy login"))
+        XCTAssertEqual(AntigravityQuotaFetcher.parseSnapshot(data: Data(#"{"status":"SUCCESS"}"#.utf8),
+            stderr: Data("run agy login".utf8)), .failure("Antigravity 未登录，请先运行 agy login"))
+        XCTAssertEqual(AntigravityQuotaFetcher.parseSnapshot(data: Data(Self.usageJSON.utf8),
+            stderr: Data("private-marker".utf8), exitCode: 2), .failure("agy usage 请求失败，请稍后重试"))
+    }
+
+    func testExecutableOrderArgumentsPipeDrainAndLoginError() async throws {
+        let dir = try makeTempDir("agy-path")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("quota-snapshots.json")
+        let local = try executable(in: dir.appendingPathComponent(".local/bin"), body: """
+        echo 'not logged in: private-marker@example.invalid' >&2
+        exit 7
+        """)
+        let path = dir.appendingPathComponent("with spaces")
+        let preferred = try executable(in: path, body: """
+        [ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 11
+        printf '%200000s' ' ' >&2
+        printf '%200000s' ' '
+        printf '%s' '\(Self.usageJSON)'
+        """)
+        XCTAssertEqual(AntigravityQuotaFetcher.findExecutable(path: path.path, home: dir), preferred)
+        XCTAssertEqual(AntigravityQuotaFetcher.findExecutable(path: "", home: dir), local)
+        guard case .loaded = await AntigravityQuotaFetcher.run(executableURL: preferred, timeout: 3) else {
+            return XCTFail("Both pipes must drain concurrently")
+        }
+        let failure = await AntigravityQuotaFetcher.run(executableURL: local)
+        XCTAssertEqual(failure, .failure("Antigravity 未登录，请先运行 agy login"))
+    }
 
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let staleObs = now.addingTimeInterval(-(2 * 3600 + 600)) // 2h10m ago
-        let payload: [String: Any] = [
-            "acct": [
-                "observedAt": Int(staleObs.timeIntervalSince1970 * 1000),
-                "buckets": [
-                    ["groupKey": "gemini", "window": "5h", "remainingPercent": 65.0,
-                     "resetTimeMs": Int((now.timeIntervalSince1970 + 1800) * 1000)],
-                ],
-            ],
-        ]
-        try JSONSerialization.data(withJSONObject: payload).write(to: file)
+    func testConcurrentFetchersShareOneProcessAndCacheOnlySuccess() async throws {
+        let dir = try makeTempDir("agy-flight")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let agy = try executable(in: dir, body: """
+        echo run >> "$0.calls"
+        /bin/sleep 0.1
+        printf '%s' '\(Self.usageJSON)'
+        """)
+        func calls() throws -> Int {
+            try String(contentsOf: agy.appendingPathExtension("calls"), encoding: .utf8).split(separator: "\n").count
+        }
+        let client = AntigravityQuotaClient { await AntigravityQuotaFetcher.run(executableURL: agy) }
+        async let first = AntigravityQuotaFetcher(serviceID: "antigravity-gemini", client: client).fetch()
+        async let second = AntigravityQuotaFetcher(serviceID: "antigravity-claude", client: client).fetch()
+        guard case .success(let gemini) = await first, case .success(let claude) = await second else {
+            return XCTFail("Both concurrent consumers should succeed")
+        }
+        XCTAssertEqual(gemini.observedAt, claude.observedAt)
+        _ = await client.load()
+        XCTAssertEqual(try calls(), 1)
+        _ = try executable(in: dir, body: "echo run >> \"$0.calls\"; exit 1")
+        guard case .failure = await client.load(forceRefresh: true), case .failure = await client.load() else {
+            return XCTFail("Failed forced refresh must invalidate cached success and allow retries")
+        }
+        XCTAssertEqual(try calls(), 3)
+    }
 
+    func testExpiredCacheReloadsAndMissingPoolDoesNotFabricateWindows() async {
+        actor Sample {
+            var calls = 0
+            func next() -> AntigravityLoadResult {
+                calls += 1
+                let payload = #"{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"3p-weekly","remaining_fraction":0}]}]}}}"#
+                return AntigravityQuotaFetcher.parseSnapshot(data: Data(payload.utf8))
+            }
+        }
+        let sample = Sample()
+        let client = AntigravityQuotaClient(ttl: .zero) { await sample.next() }
+        let gemini = await AntigravityQuotaFetcher(serviceID: "antigravity-gemini", client: client).fetch()
+        let claude = await AntigravityQuotaFetcher(serviceID: "antigravity-claude", client: client).fetch()
+        let calls = await sample.calls
+        XCTAssertEqual(calls, 2)
+        guard case .success(let empty) = gemini, case .success(let weekly) = claude else { return XCTFail("Missing pool") }
+        XCTAssertTrue(empty.windows.isEmpty)
+        XCTAssertNotNil(empty.neutralNotice)
+        XCTAssertEqual(weekly.windows.map(\.kind), [.weekly])
+        XCTAssertEqual(weekly.windows.first?.pct, 100)
+    }
+
+    func testTimeoutAndCancellationTerminateTheCLI() async throws {
+        let dir = try makeTempDir("agy-stop")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let agy = try executable(in: dir, body: "trap '' TERM; /bin/sleep 6; exit 0")
+        let started = ContinuousClock.now
+        let timeout = await AntigravityQuotaFetcher.run(executableURL: agy, timeout: 0.15)
+        XCTAssertEqual(timeout, .failure("agy usage 请求超时，请稍后重试"))
+        XCTAssertLessThan(started.duration(to: .now), .seconds(3))
+
+        let cancellable = try executable(in: dir, body: "echo $$ > \"$0.pid\"; exec /bin/sleep 12")
+        let client = AntigravityQuotaClient { await AntigravityQuotaFetcher.run(executableURL: cancellable) }
+        let task = Task { await client.load() }
+        defer { task.cancel() }
+        let pidFile = cancellable.appendingPathExtension("pid")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !FileManager.default.fileExists(atPath: pidFile.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pid = try XCTUnwrap(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        task.cancel()
+        let result = await task.value
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertLessThan(started.duration(to: .now), .seconds(5))
+        XCTAssertEqual(kill(pid, 0), -1, "CLI must have exited before the last cancelled request returns")
+    }
+
+    @MainActor private func offlineDependencies() -> UsageDependencies {
         var deps = UsageDependencies()
         deps.currentCredentials = { .missingFile }
-        deps.readCache = { _ in nil }
-        deps.writeCache = { _, _ in }
+        var cache: [String: UsageCache.Cached] = [:]
+        deps.readCache = { cache[$0] }
+        deps.writeCache = { cache[$1] = .init(usage: $0, ts: $0.observedAt) }
         deps.saveConfig = { _ in }
         deps.notify = { _, _ in }
-        deps.fetch = { cfg, _ in
-            await AntigravityQuotaFetcher(serviceID: cfg.id, snapshotURL: file, now: { now }).fetch()
-        }
-        let cfg = AppConfig(refreshSeconds: 300, services: [
-            ServiceConfig(id: "antigravity-gemini", title: "Gemini", accent: "#669DF6",
-                          enabled: true, category: .subscription, fetcher: .antigravityLocal),
-        ])
-        let store = UsageStore(config: cfg, dependencies: deps, antigravitySnapshotURL: file, now: { now })
-        await store.refresh()
-
-        guard case .stale(let usage, let cachedAt, let err) = store.states.first?.status else {
-            return XCTFail("Expected .stale status for >2h snapshot")
-        }
-        XCTAssertEqual(usage.windows.first?.pct, 35.0)
-        XCTAssertEqual(Int(cachedAt?.timeIntervalSince1970 ?? 0), Int(staleObs.timeIntervalSince1970))
-        XCTAssertTrue(err.contains("2 小时"))
+        deps.fetch = { _, _ in XCTFail("Antigravity must not use the per-card network fetcher"); return .failure("unused") }
+        return deps
     }
 
-    @MainActor func testMissingFileRegistrationDefaultsDisabledAndManualEnableShowsNeutralNotice() async throws {
+    @MainActor func testFullRefreshLoadsOnceForceRefreshUpdatesSiblingAndRoutingAndErrorsRetry() async throws {
+        actor Loader {
+            var requests: [Bool] = []
+            func load(force: Bool, at now: Date) -> AntigravityLoadResult {
+                requests.append(force)
+                if requests.count == 3 { return .failure("agy usage 请求超时，请稍后重试") }
+                let json = requests.count == 1 ? AntigravityQuotaTests.usageJSON : AntigravityQuotaTests.usageJSON
+                    .replacingOccurrences(of: "0.8307", with: "0.6756")
+                    .replacingOccurrences(of: "0.767", with: "0.42")
+                return AntigravityQuotaFetcher.parseSnapshot(data: Data(json.utf8), now: now)
+            }
+        }
+        let loader = Loader()
+        let now = try XCTUnwrap(QuotaRouter.parseISO("2026-12-15T07:00:00Z"))
+        let cfg = AppConfig(refreshSeconds: 300, services: AppConfig.antigravityDefaultServices(enabled: true))
+        let store = UsageStore(config: cfg, dependencies: offlineDependencies(), antigravityLoader: { force in
+            await loader.load(force: force, at: now)
+        }, now: { now })
+        await store.refresh()
+        XCTAssertEqual(store.routingSnapshot?.pools.gemini.remWk, 83.1)
+        await store.refreshOnPopoverOpen()
+        await store.refreshService("antigravity-gemini")
+        guard case .ok(let gemini, _) = store.states[0].status, case .ok(let claude, _) = store.states[1].status else {
+            return XCTFail("A forced query must update both cards")
+        }
+        XCTAssertEqual(gemini.windows.last?.pct, 32)
+        XCTAssertEqual(claude.windows.last?.pct, 58)
+        XCTAssertEqual(store.routingSnapshot?.pools.gemini.remWk, 67.6)
+        XCTAssertEqual(store.routingSnapshot?.pools.claude.remWk, 42)
+        await store.refreshService("antigravity-claude")
+        guard case .stale(let cached, let at, let error) = store.states[1].status else { return XCTFail("Expected stale usage") }
+        XCTAssertEqual(cached.windows.last?.pct, 58)
+        XCTAssertEqual(at, now)
+        XCTAssertEqual(error, "agy usage 请求超时，请稍后重试")
+        XCTAssertEqual(store.routingSnapshot?.pools.claude.stale, true)
+        await store.refreshOnPopoverOpen()
+        let requests = await loader.requests
+        XCTAssertEqual(requests, [false, true, true, false])
+        XCTAssertEqual(store.routingSnapshot?.pools.claude.stale, false)
+        XCTAssertTrue(store.refreshingServiceIDs.isEmpty)
+    }
+
+    @MainActor func testCLIDefaultsMigrationAndMissingCLIShowsNeutralNotice() async throws {
         let dir = try makeTempDir("agy-missing")
         defer { try? FileManager.default.removeItem(at: dir) }
         let configURL = dir.appendingPathComponent("config.json")
-        let missingSnapshotURL = dir.appendingPathComponent("missing-quota-snapshots.json")
 
-        // 1. 快照缺失时首次加载：两张卡默认 enabled = false
-        let loaded = AppConfigStore.load(configURL: configURL, antigravitySnapshotURL: missingSnapshotURL)
+        let loaded = AppConfigStore.load(configURL: configURL, agyAvailable: false)
         let gem = try XCTUnwrap(loaded.services.first(where: { $0.id == "antigravity-gemini" }))
         let cla = try XCTUnwrap(loaded.services.first(where: { $0.id == "antigravity-claude" }))
         XCTAssertFalse(gem.enabled)
@@ -180,15 +313,13 @@ final class AntigravityQuotaTests: XCTestCase {
         XCTAssertTrue(loaded.display.showRoutingCard)
         XCTAssertFalse(loaded.routingCardCollapsed)
 
-        // 2. 快照存在且旧配置缺少两张卡：自动补全 enabled = true，保留原有顺序
-        let presentSnapshotURL = dir.appendingPathComponent("present.json")
-        try Data("{}".utf8).write(to: presentSnapshotURL)
+        // 已安装 CLI，旧配置缺少两张卡：补全并保留原有顺序。
         let legacyConfigURL = dir.appendingPathComponent("legacy-config.json")
         let legacyJSON = """
         {"refreshSeconds":180,"services":[{"id":"codex","title":"Codex","enabled":true},{"id":"claude","title":"Claude","enabled":false}]}
         """
         try Data(legacyJSON.utf8).write(to: legacyConfigURL)
-        let migrated = AppConfigStore.load(configURL: legacyConfigURL, antigravitySnapshotURL: presentSnapshotURL)
+        let migrated = AppConfigStore.load(configURL: legacyConfigURL, agyAvailable: true)
         XCTAssertEqual(migrated.services.map(\.id), ["codex", "claude", "phanthy-code", "antigravity-gemini", "antigravity-claude"])
         XCTAssertEqual(migrated.services[0].enabled, true)
         XCTAssertEqual(migrated.services[1].enabled, false)
@@ -196,38 +327,30 @@ final class AntigravityQuotaTests: XCTestCase {
         XCTAssertEqual(migrated.services[3].enabled, true)
         XCTAssertEqual(migrated.services[4].enabled, true)
 
-        // 3. 用户手动关闭某卡后再次加载，保持用户开关与顺序
+        // CLI 可用性变化不覆盖既有开关。
         var custom = migrated
         custom.services[3].enabled = false
         custom.display.showRoutingCard = false
         custom.routingCardCollapsed = true
         try AppConfigStore.save(custom, to: legacyConfigURL)
-        let reloaded = AppConfigStore.load(configURL: legacyConfigURL, antigravitySnapshotURL: presentSnapshotURL)
+        let reloaded = AppConfigStore.load(configURL: legacyConfigURL, agyAvailable: true)
         XCTAssertFalse(reloaded.services[3].enabled)
+        XCTAssertTrue(AppConfigStore.load(configURL: legacyConfigURL, agyAvailable: false).services[4].enabled)
         XCTAssertFalse(reloaded.display.showRoutingCard)
         XCTAssertTrue(reloaded.routingCardCollapsed)
 
-        // 4. 缺文件且用户手动开启卡片：显示中性提示（.ok + neutralNotice），非红错 .error
-        var deps = UsageDependencies()
-        deps.currentCredentials = { .missingFile }
-        deps.readCache = { _ in nil }
-        deps.writeCache = { _, _ in }
-        deps.saveConfig = { _ in }
-        deps.notify = { _, _ in }
-        deps.fetch = { cfg, _ in
-            await AntigravityQuotaFetcher(serviceID: cfg.id, snapshotURL: missingSnapshotURL).fetch()
-        }
-        let manualCfg = AppConfig(refreshSeconds: 300, services: [
-            ServiceConfig(id: "antigravity-gemini", title: "Gemini", accent: "#669DF6",
-                          enabled: true, category: .subscription, fetcher: .antigravityLocal),
-        ])
-        let store = UsageStore(config: manualCfg, dependencies: deps, antigravitySnapshotURL: missingSnapshotURL)
+        let missing = await AntigravityQuotaFetcher.run(executableURL: nil)
+        XCTAssertEqual(missing, .missingCLI)
+        let manualCfg = AppConfig(refreshSeconds: 300, services: AppConfig.antigravityDefaultServices(enabled: true))
+        // 自定义依赖未注入 loader 时不能回退到真实 CLI。
+        let store = UsageStore(config: manualCfg, dependencies: offlineDependencies())
         await store.refresh()
+        await store.refreshService("antigravity-gemini")
         guard case .ok(let usage, _) = store.states.first?.status else {
-            return XCTFail("Missing Antigravity file should produce neutral .ok notice, not red .error")
+            return XCTFail("Missing CLI must give a neutral notice")
         }
         XCTAssertTrue(usage.windows.isEmpty)
-        XCTAssertNotNil(usage.neutralNotice)
+        XCTAssertEqual(usage.neutralNotice, "未检测到 agy CLI（安装并登录 Antigravity CLI 后自动获取）")
         XCTAssertNil(usage.plan)
     }
 
@@ -238,10 +361,7 @@ final class AntigravityQuotaTests: XCTestCase {
         let corruptBytes = Data("{ invalid json !!! keep me".utf8)
         try corruptBytes.write(to: configURL)
 
-        let loaded = AppConfigStore.load(
-            configURL: configURL,
-            antigravitySnapshotURL: dir.appendingPathComponent("absent.json")
-        )
+        let loaded = AppConfigStore.load(configURL: configURL, agyAvailable: false)
         XCTAssertEqual(loaded.refreshSeconds, 300)
         // 原文件不被静默覆写
         XCTAssertEqual(try Data(contentsOf: configURL), corruptBytes)
