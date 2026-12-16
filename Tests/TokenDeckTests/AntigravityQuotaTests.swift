@@ -419,6 +419,47 @@ final class AntigravityQuotaTests: XCTestCase {
         XCTAssertNil(failingCache.data())
     }
 
+    @MainActor func testRelayCreatedOnMainActorServesUpdatedSnapshotsOverTCP() async throws {
+        let initial = Date(timeIntervalSince1970: 1_800_000_000)
+        var service = ServiceRuntime(
+            config: ServiceConfig(id: "test", title: "Test", accent: "#669DF6", category: .subscription, fetcher: .antigravityLocal),
+            status: .loading
+        )
+        let cache = RelaySnapshotCache(initial: .init(states: [service], lastUpdated: initial))
+        let server = RelayServer(
+            settings: RelaySettings(port: 0, secret: "snapshot-test"),
+            snapshotProvider: { [weak cache] in cache?.data() }
+        )
+        server.start()
+        defer { server.stop() }
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while server.boundPort == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let port = try XCTUnwrap(server.boundPort, "RelayServer did not become ready")
+        let request = Data("GET /usage HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer snapshot-test\r\n\r\n".utf8)
+        func assertSnapshot(timestamp: String, kind: String) async throws {
+            let response = try await Task.detached {
+                try Self.sendTCPChunks(port: port, chunks: [request], delayBetweenChunks: 0)
+            }.value
+            XCTAssertTrue(response.starts(with: "HTTP/1.1 200 OK\r\n".utf8))
+            let separator = try XCTUnwrap(response.range(of: Data("\r\n\r\n".utf8)))
+            let json = try JSONSerialization.jsonObject(with: response[separator.upperBound...]) as? [String: Any]
+            XCTAssertEqual(json?["ts"] as? String, timestamp)
+            let services = try XCTUnwrap(json?["services"] as? [[String: Any]])
+            let status = try XCTUnwrap(services.first?["status"] as? [String: Any])
+            XCTAssertEqual(status["kind"] as? String, kind)
+        }
+
+        try await assertSnapshot(timestamp: "2027-01-15T08:00:00Z", kind: "loading")
+        let updated = initial.addingTimeInterval(60)
+        service.status = .ok(Usage(), fetchedAt: updated)
+        cache.update(states: [service], lastUpdated: updated, routing: nil)
+        try await assertSnapshot(timestamp: "2027-01-15T08:01:00Z", kind: "ok")
+        XCTAssertEqual(cache.encodeCount, 2)
+    }
+
     func testRelayServerQueryStripHttp500AndFragmentedTCP() throws {
         // 1. 纯路由测试：query 忽略、401、404、nil/空数据返 500
         let okServer = RelayServer(settings: RelaySettings(port: 0, secret: "sec-123")) {
@@ -459,7 +500,7 @@ final class AntigravityQuotaTests: XCTestCase {
         let port = try XCTUnwrap(server.boundPort, "RelayServer did not become ready")
 
         // 分片正常请求
-        let fragResponse = try sendTCPChunks(
+        let fragResponse = try Self.sendTCPChunks(
             port: port,
             chunks: [
                 Data("GET /usage?foo=bar ".utf8),
@@ -474,15 +515,15 @@ final class AntigravityQuotaTests: XCTestCase {
 
         // 超长头部（> maxRequestBytes）返 413
         let oversized = Data(("GET /usage HTTP/1.1\r\nX-Pad: " + String(repeating: "a", count: 5000) + "\r\n\r\n").utf8)
-        let overResp = String(decoding: try sendTCPChunks(port: port, chunks: [oversized], delayBetweenChunks: 0), as: UTF8.self)
+        let overResp = String(decoding: try Self.sendTCPChunks(port: port, chunks: [oversized], delayBetweenChunks: 0), as: UTF8.self)
         XCTAssertTrue(overResp.hasPrefix("HTTP/1.1 413 Payload Too Large\r\n"), "Got: \(overResp)")
 
         // 未发送 \r\n\r\n 触发超时返 408
-        let timeoutResp = String(decoding: try sendTCPChunks(port: port, chunks: [Data("GET /usage HTTP/1.1\r\n".utf8)], delayBetweenChunks: 0), as: UTF8.self)
+        let timeoutResp = String(decoding: try Self.sendTCPChunks(port: port, chunks: [Data("GET /usage HTTP/1.1\r\n".utf8)], delayBetweenChunks: 0), as: UTF8.self)
         XCTAssertTrue(timeoutResp.hasPrefix("HTTP/1.1 408 Request Timeout\r\n"), "Got: \(timeoutResp)")
     }
 
-    private func sendTCPChunks(port: UInt16, chunks: [Data], delayBetweenChunks: TimeInterval) throws -> Data {
+    private static func sendTCPChunks(port: UInt16, chunks: [Data], delayBetweenChunks: TimeInterval) throws -> Data {
         let queue = DispatchQueue(label: "test.tcp.client")
         let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         let readySem = DispatchSemaphore(value: 0)
@@ -526,7 +567,10 @@ final class AntigravityQuotaTests: XCTestCase {
         }
         readLoop()
 
-        _ = doneSem.wait(timeout: .now() + 3.0)
+        guard doneSem.wait(timeout: .now() + 3.0) == .success else {
+            conn.cancel()
+            throw NSError(domain: "TCPTest", code: 2)
+        }
         conn.cancel()
         return box.data
     }

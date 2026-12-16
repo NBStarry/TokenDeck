@@ -256,7 +256,7 @@ final class RelaySnapshotCache: @unchecked Sendable {
     private var encodedVersion: UInt64 = 0
     private var cachedData: Data?
     private var latestInput: Input
-    private let encoder: (Input) throws -> Data
+    private let encoder: @Sendable (Input) throws -> Data
     private var _encodeCount: Int = 0
 
     var encodeCount: Int {
@@ -267,7 +267,7 @@ final class RelaySnapshotCache: @unchecked Sendable {
 
     init(
         initial: Input,
-        encoder: @escaping (Input) throws -> Data = { input in
+        encoder: @escaping @Sendable (Input) throws -> Data = { input in
             try encodeRelayPayloadJSON(
                 states: input.states,
                 lastUpdated: input.lastUpdated,

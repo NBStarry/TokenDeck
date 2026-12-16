@@ -7,7 +7,7 @@ final class RelayServer: @unchecked Sendable {
     private static let headerDelimiter = Data("\r\n\r\n".utf8)
 
     private let settings: RelaySettings
-    private let snapshotProvider: () -> Data?
+    private let snapshotProvider: @Sendable () -> Data?
     private let maxRequestBytes: Int
     private let requestTimeout: TimeInterval
     private let queue = DispatchQueue(label: "app.tokendeck.relay-server", qos: .utility)
@@ -22,7 +22,7 @@ final class RelayServer: @unchecked Sendable {
         settings: RelaySettings,
         maxRequestBytes: Int = RelayServer.defaultMaxRequestBytes,
         requestTimeout: TimeInterval = RelayServer.defaultRequestTimeout,
-        snapshotProvider: @escaping () -> Data?
+        snapshotProvider: @escaping @Sendable () -> Data?
     ) {
         self.settings = settings
         self.maxRequestBytes = max(256, maxRequestBytes)
@@ -199,7 +199,7 @@ final class RelayServer: @unchecked Sendable {
         private let queue: DispatchQueue
         private let maxBytes: Int
         private let timeout: TimeInterval
-        private let router: (String) -> Data
+        private let router: @Sendable (String) -> Data
 
         private var buffer = Data()
         private var finished = false
@@ -211,7 +211,7 @@ final class RelayServer: @unchecked Sendable {
             queue: DispatchQueue,
             maxBytes: Int,
             timeout: TimeInterval,
-            router: @escaping (String) -> Data
+            router: @escaping @Sendable (String) -> Data
         ) {
             self.connection = connection
             self.queue = queue

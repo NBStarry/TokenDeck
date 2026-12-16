@@ -81,11 +81,11 @@ struct TokenDeckApp {
             // snapshotProvider 在 NWListener 后台队列中被调用，
             // 需要将 @MainActor 函数调用 dispatch 到主线程同步获取结果。
             let srv = RelayServer(settings: s, snapshotProvider: {
-                var result = Data()
                 DispatchQueue.main.sync {
-                    result = relayPayloadJSON(states: makeSampleStates(), lastUpdated: Date())
+                    MainActor.assumeIsolated {
+                        relayPayloadJSON(states: makeSampleStates(), lastUpdated: Date())
+                    }
                 }
-                return result
             })
             srv.start()
             print("listening \(s.port)")
