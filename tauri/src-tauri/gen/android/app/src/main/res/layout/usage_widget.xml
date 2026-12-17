@@ -9,10 +9,10 @@
     android:orientation="vertical"
     android:gravity="top"
     android:background="@drawable/widget_bg"
-    android:paddingLeft="11dp"
-    android:paddingRight="11dp"
-    android:paddingTop="3dp"
-    android:paddingBottom="9dp">
+    android:paddingLeft="14dp"
+    android:paddingRight="14dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <!-- 头部 -->
     <LinearLayout
@@ -21,7 +21,7 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingBottom="4dp">
+        android:paddingBottom="6dp">
         <TextView android:id="@+id/w_dot"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:text="●" android:textColor="#8E8E93" android:textSize="10sp"
@@ -29,11 +29,11 @@
         <TextView android:id="@+id/w_title"
             android:layout_width="0dp" android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="" android:textColor="#FFFFFFFF" android:textSize="14sp"
+            android:text="" android:textColor="#FFFFFFFF" android:textSize="13.5sp"
             android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
         <TextView android:id="@+id/w_updated"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="" android:textColor="#6E6E73" android:textSize="9sp"
+            android:text="" android:textColor="#9A9AA2" android:textSize="9.5sp"
             android:paddingEnd="7dp" />
         <LinearLayout android:id="@+id/w_refresh_hit"
             android:layout_width="34dp"
@@ -66,73 +66,82 @@
                 android:orientation="horizontal">
                 <TextView android:id="@+id/w_win0_label" android:layout_width="0dp"
                     android:layout_height="wrap_content" android:layout_weight="1"
-                    android:text="" android:textColor="#C8C8CC" android:textSize="12sp"
+                    android:text="" android:textColor="#E5E5EA" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:singleLine="true" android:ellipsize="end" />
                 <TextView android:id="@+id/w_win0_reset" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#6E6E73" android:textSize="9sp"
+                    android:text="" android:textColor="#9A9AA2" android:textSize="9.5sp"
+                    android:includeFontPadding="false"
                     android:paddingEnd="6dp" />
                 <TextView android:id="@+id/w_win0_pct" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#FFFFFFFF" android:textSize="12sp"
+                    android:text="" android:textColor="#FFFFFFFF" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:textStyle="bold" />
             </LinearLayout>
             <ProgressBar android:id="@+id/w_win0_bar"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent" android:layout_height="5dp"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:max="100" android:progress="0"
                 android:progressDrawable="@drawable/widget_progress" />
         </LinearLayout>
 
         <LinearLayout android:id="@+id/w_win1"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="vertical" android:paddingTop="4dp">
+            android:orientation="vertical" android:paddingTop="6dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="horizontal">
                 <TextView android:id="@+id/w_win1_label" android:layout_width="0dp"
                     android:layout_height="wrap_content" android:layout_weight="1"
-                    android:text="" android:textColor="#C8C8CC" android:textSize="12sp"
+                    android:text="" android:textColor="#E5E5EA" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:singleLine="true" android:ellipsize="end" />
                 <TextView android:id="@+id/w_win1_reset" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#6E6E73" android:textSize="9sp"
+                    android:text="" android:textColor="#9A9AA2" android:textSize="9.5sp"
+                    android:includeFontPadding="false"
                     android:paddingEnd="6dp" />
                 <TextView android:id="@+id/w_win1_pct" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#FFFFFFFF" android:textSize="12sp"
+                    android:text="" android:textColor="#FFFFFFFF" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:textStyle="bold" />
             </LinearLayout>
             <ProgressBar android:id="@+id/w_win1_bar"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent" android:layout_height="5dp"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:max="100" android:progress="0"
                 android:progressDrawable="@drawable/widget_progress" />
         </LinearLayout>
 
         <LinearLayout android:id="@+id/w_win2"
             android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="vertical" android:paddingTop="4dp">
+            android:orientation="vertical" android:paddingTop="6dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="horizontal">
                 <TextView android:id="@+id/w_win2_label" android:layout_width="0dp"
                     android:layout_height="wrap_content" android:layout_weight="1"
-                    android:text="" android:textColor="#C8C8CC" android:textSize="12sp"
+                    android:text="" android:textColor="#E5E5EA" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:singleLine="true" android:ellipsize="end" />
                 <TextView android:id="@+id/w_win2_reset" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#6E6E73" android:textSize="9sp"
+                    android:text="" android:textColor="#9A9AA2" android:textSize="9.5sp"
+                    android:includeFontPadding="false"
                     android:paddingEnd="6dp" />
                 <TextView android:id="@+id/w_win2_pct" android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="" android:textColor="#FFFFFFFF" android:textSize="12sp"
+                    android:text="" android:textColor="#FFFFFFFF" android:textSize="11.5sp"
+                    android:includeFontPadding="false"
                     android:textStyle="bold" />
             </LinearLayout>
             <ProgressBar android:id="@+id/w_win2_bar"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent" android:layout_height="5dp"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:max="100" android:progress="0"
                 android:progressDrawable="@drawable/widget_progress" />
         </LinearLayout>
@@ -144,7 +153,7 @@
         android:orientation="vertical">
         <TextView android:id="@+id/w_bal_value"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="" android:textColor="#FFFFFFFF" android:textSize="20sp"
+            android:text="" android:textColor="#FFFFFFFF" android:textSize="19.5sp"
             android:textStyle="bold" />
         <TextView android:id="@+id/w_bal_sub"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -156,5 +165,12 @@
     <TextView android:id="@+id/w_status"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="" android:textColor="#8E8E93" android:textSize="12sp" />
+
+    <TextView android:id="@+id/w_note"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:visibility="gone" android:paddingTop="6dp"
+        android:textColor="#AEAEB2" android:textSize="10sp"
+        android:includeFontPadding="false"
+        android:singleLine="true" android:ellipsize="end" />
 
 </LinearLayout>

@@ -27,7 +27,7 @@ import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
 // 单服务主屏小组件:每个实例绑定一个渠道(WidgetConfigActivity 选定,存 SharedPreferences),
-// 读 Rust 写的 dataDir/widget.json,按该渠道渲染窗口进度条 / 余额。点击触发单次批量刷新。
+// 读 Rust 写的 dataDir/widget.json,按该渠道渲染窗口进度条 / 余额。点击卡片重新配置,右上角批量刷新。
 class UsageWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
@@ -95,7 +95,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
 
         fun barColor(pct: Int): Int = when {
             pct >= 90 -> Color.parseColor("#F85149")
-            pct >= 75 -> Color.parseColor("#D29922")
+            pct >= 75 -> Color.parseColor("#E3A018")
             else -> Color.parseColor("#3FB950")
         }
 
@@ -108,13 +108,12 @@ class UsageWidgetProvider : AppWidgetProvider() {
         private data class WidgetStyle(
             val dot: Float,
             val title: Float,
-            val updated: Float,
             val label: Float,
-            val reset: Float,
             val pct: Float,
             val balance: Float,
             val balanceSub: Float,
             val status: Float,
+            val note: Float,
             val rootHPad: Int,
             val rootTopPad: Int,
             val rootBottomPad: Int,
@@ -122,7 +121,6 @@ class UsageWidgetProvider : AppWidgetProvider() {
             val rowGap: Int,
             val refreshSize: Float,
             val refreshPad: Int,
-            val barHeight: Float,
         )
 
         private fun widgetStyle(context: Context, id: Int): WidgetStyle {
@@ -130,9 +128,9 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
                     .getString("style_$id", "large")
             ) {
-                "compact" -> WidgetStyle(9f, 12f, 8f, 10.5f, 8f, 10.5f, 18f, 10f, 11f, 9, 3, 7, 3, 3, 22f, 4, 4f)
-                "standard" -> WidgetStyle(9.5f, 13f, 8.5f, 11f, 8.5f, 11f, 19f, 10.5f, 11.5f, 10, 3, 8, 4, 4, 23f, 4, 4.5f)
-                else -> WidgetStyle(10f, 13.5f, 8.5f, 11.5f, 8.5f, 11.5f, 19.5f, 11f, 12f, 11, 3, 9, 4, 4, 24f, 4, 4.5f)
+                "compact" -> WidgetStyle(9f, 12f, 10.5f, 10.5f, 18f, 10f, 11f, 9f, 12, 8, 8, 4, 4, 22f, 4)
+                "standard" -> WidgetStyle(9.5f, 13f, 11f, 11f, 19f, 10.5f, 11.5f, 9.5f, 13, 9, 9, 5, 5, 23f, 4)
+                else -> WidgetStyle(10f, 13.5f, 11.5f, 11.5f, 19.5f, 11f, 12f, 10f, 14, 10, 10, 6, 6, 24f, 4)
             }
         }
 
@@ -146,10 +144,9 @@ class UsageWidgetProvider : AppWidgetProvider() {
         private fun applyWidgetStyle(context: Context, views: RemoteViews, style: WidgetStyle) {
             setSp(views, R.id.w_dot, style.dot)
             setSp(views, R.id.w_title, style.title)
-            setSp(views, R.id.w_updated, style.updated)
+            setSp(views, R.id.w_note, style.note)
             for (i in 0 until 3) {
                 setSp(views, WIN_LABEL[i], style.label)
-                setSp(views, WIN_RESET[i], style.reset)
                 setSp(views, WIN_PCT[i], style.pct)
             }
             setSp(views, R.id.w_bal_value, style.balance)
@@ -173,9 +170,6 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 views.setViewLayoutHeight(R.id.w_refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutWidth(R.id.w_refresh_hit, style.refreshSize + 10f, TypedValue.COMPLEX_UNIT_DIP)
                 views.setViewLayoutHeight(R.id.w_refresh_hit, style.refreshSize + 2f, TypedValue.COMPLEX_UNIT_DIP)
-                for (bar in WIN_BAR) {
-                    views.setViewLayoutHeight(bar, style.barHeight, TypedValue.COMPLEX_UNIT_DIP)
-                }
             }
         }
 
@@ -183,9 +177,9 @@ class UsageWidgetProvider : AppWidgetProvider() {
             if (serviceId == "codex") "Codex" else title
 
         // 重置倒计时:>=24 小时显示 "XdYh",>=1 小时显示 "XhYm",否则 "Xm";已过/无则空。
-        fun countdown(resetMs: Long): String {
+        fun countdown(resetMs: Long, nowMs: Long = System.currentTimeMillis()): String {
             if (resetMs <= 0L) return ""
-            val diff = resetMs - System.currentTimeMillis()
+            val diff = resetMs - nowMs
             if (diff <= 0L) return ""
             val totalMin = (diff / 60_000L).toInt()
             val totalHours = totalMin / 60
@@ -216,27 +210,20 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
             val refreshPending = PendingIntent.getBroadcast(context, 100_000 + id, refresh, flags)
             views.setOnClickPendingIntent(R.id.w_refresh, refreshPending)
-            views.setOnClickPendingIntent(
-                R.id.w_refresh_hit,
-                PendingIntent.getBroadcast(context, 110_000 + id, refresh, flags)
-            )
+            views.setOnClickPendingIntent(R.id.w_refresh_hit, refreshPending)
+            val cfg = Intent(context, WidgetConfigActivity::class.java)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .setAction("cfg_$id")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            views.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(context, id, cfg, flags))
 
             val serviceId = context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
                 .getString("svc_$id", null)
             val svc = findService(context, serviceId)
 
-            // 点击行为:未选渠道 → 打开配置页选渠道;已配置 → 触发批量刷新。
-            if (serviceId == null) {
-                val cfg = Intent(context, WidgetConfigActivity::class.java)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                    .setAction("cfg_$id")
-                views.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(context, id, cfg, flags))
-            } else {
-                views.setOnClickPendingIntent(R.id.w_root, refreshPending)
-            }
-
+            views.setTextColor(R.id.w_updated, Color.parseColor("#9A9AA2"))
             if (svc == null) {
-                showStatus(views, if (serviceId == null) "点击选择渠道" else "打开 App 加载数据", "#8E8E93")
+                showStatus(views, if (serviceId == null) "点击选择渠道" else "点击重新选择渠道", "#8E8E93")
                 views.setTextViewText(R.id.w_title, "用量")
                 views.setTextColor(R.id.w_dot, Color.GRAY)
                 views.setTextViewText(R.id.w_updated, "")
@@ -251,12 +238,12 @@ class UsageWidgetProvider : AppWidgetProvider() {
             )
             views.setTextColor(R.id.w_dot, parseColorOrGray(stringOr(svc, "accent", "#8E8E93")))
             views.setTextViewText(R.id.w_updated, updatedText(context))
-            views.setTextColor(R.id.w_updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind", "")) {
                 "loading" -> showStatus(views, "加载中…", "#8E8E93")
                 "error" -> showStatus(views, stringOr(svc, "message", "出错了"), "#F85149")
                 "ok" -> {
+                    renderServiceNote(views, R.id.w_note, svc)
                     val balance = svc.optJSONObject("balance")
                     val summary = apiSummary(svc.optJSONObject("apiInfo"))
                     if (summary != null) {
@@ -275,12 +262,6 @@ class UsageWidgetProvider : AppWidgetProvider() {
                     } else {
                         renderWindows(views, svc.optJSONArray("windows"))
                     }
-                    val note = serviceNote(svc)
-                    if (note.isNotEmpty()) {
-                        views.setViewVisibility(R.id.w_status, View.VISIBLE)
-                        views.setTextViewText(R.id.w_status, note)
-                        views.setTextColor(R.id.w_status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
-                    }
                 }
                 else -> showStatus(views, "无数据", "#8E8E93")
             }
@@ -291,7 +272,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
         fun applyServiceHealth(views: RemoteViews, svc: JSONObject, dot: Int, updated: Int, status: Int) {
             val color = when {
                 svc.optString("kind") == "error" -> Color.parseColor("#F85149")
-                svc.optString("kind") == "ok" && svc.optBoolean("stale") -> Color.parseColor("#D29922")
+                svc.optString("kind") == "ok" && svc.optBoolean("stale") -> Color.parseColor("#E3A018")
                 else -> return
             }
             // The header stays visible even when a small widget clips the cached-data note.
@@ -301,6 +282,20 @@ class UsageWidgetProvider : AppWidgetProvider() {
             views.setTextColor(status, color)
         }
 
+        internal fun openRouterSummary(used: Double, remaining: Double?, limit: Double?): Pair<String, String> {
+            val title = if (remaining != null) {
+                "剩余 $%.2f".format(Locale.US, remaining)
+            } else {
+                "已用 $%.2f".format(Locale.US, used)
+            }
+            val sub = when {
+                remaining != null && limit != null -> "已用 $%.2f / 限额 $%.2f".format(Locale.US, used, limit)
+                remaining != null -> "已用 $%.2f".format(Locale.US, used)
+                else -> "OpenRouter · 无上限"
+            }
+            return Pair(title, sub)
+        }
+
         fun apiSummary(info: JSONObject?): Pair<String, String>? {
             if (info == null) return null
             val openRouter = info.optJSONObject("openRouter")
@@ -308,17 +303,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 val used = safeDouble(openRouter, "used", 0.0)
                 val remaining = optionalFiniteDouble(openRouter, "remaining")
                 val limit = optionalFiniteDouble(openRouter, "limit")
-                val title = if (remaining != null) {
-                    "剩余 $%.2f".format(Locale.US, remaining)
-                } else {
-                    "已用 $%.2f".format(Locale.US, used)
-                }
-                val sub = when {
-                    remaining != null && limit != null -> "已用 $%.2f / 限额 $%.2f".format(Locale.US, used, limit)
-                    remaining != null -> "已用 $%.2f".format(Locale.US, used)
-                    else -> "OpenRouter · 无上限"
-                }
-                return Pair(title, sub)
+                return openRouterSummary(used, remaining, limit)
             }
             val quotas = info.optJSONArray("quotas")
             if (quotas != null && quotas.length() == 2) {
@@ -354,36 +339,37 @@ class UsageWidgetProvider : AppWidgetProvider() {
         }
 
         fun serviceNote(svc: JSONObject): String {
+            val credits = svc.optJSONObject("codexCredits")
+            return serviceNote(
+                stale = svc.optBoolean("stale"),
+                unlimited = credits?.optBoolean("unlimited") == true,
+                balance = (credits?.opt("balance") as? Number)?.toDouble(),
+                availableCount = svc.optJSONObject("resetCredits")?.optInt("availableCount") ?: 0
+            )
+        }
+
+        internal fun serviceNote(stale: Boolean, unlimited: Boolean, balance: Double?, availableCount: Int): String {
+            if (stale) return "刷新失败 · 显示上次数据"
             val parts = mutableListOf<String>()
-            if (svc.optBoolean("stale", false)) return "刷新失败 · 显示上次数据"
-            if (svc.has("codexCredits")) {
-                val info = svc.optJSONObject("codexCredits")
-                val raw = info?.opt("balance")
-                val value = (raw as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
-                val text = when {
-                    info?.optBoolean("unlimited", false) == true -> "不限额"
-                    value != null -> {
-                        val format = java.text.NumberFormat.getNumberInstance()
-                        format.maximumFractionDigits = 340
-                        format.format(value) + " credits"
-                    }
-                    else -> "暂不可用"
+            if (unlimited) {
+                parts.add("不限额")
+            } else if (balance != null && balance.isFinite() && balance >= 0.0) {
+                val amount = if (balance > 0.0 && balance < 1.0) {
+                    "%.2f".format(Locale.US, balance)
+                } else {
+                    "%,d".format(Locale.US, Math.round(balance))
                 }
-                parts.add("剩余额度 · $text")
+                parts.add("余 $amount credits")
             }
-            val reset = svc.optJSONObject("resetCredits")
-            if (reset != null) {
-                parts.add("重置 ${reset.optInt("availableCount", 0)} 次")
-                val credits = reset.optJSONArray("credits")
-                val dates = (0 until (credits?.length() ?: 0)).mapNotNull { idx ->
-                    val item = credits?.optJSONObject(idx) ?: return@mapNotNull null
-                    isoMs(optionalString(item, "expiresAt"))
-                }
-                dates.minOrNull()?.let {
-                    parts.add(SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(it)) + " 到期")
-                }
-            }
+            if (availableCount > 0) parts.add("重置 $availableCount 次")
             return parts.joinToString(" · ")
+        }
+
+        internal fun renderServiceNote(views: RemoteViews, id: Int, svc: JSONObject) {
+            val note = serviceNote(svc)
+            views.setViewVisibility(id, if (note.isEmpty()) View.GONE else View.VISIBLE)
+            views.setTextViewText(id, note)
+            views.setTextColor(id, Color.parseColor(if (svc.optBoolean("stale")) "#E3A018" else "#AEAEB2"))
         }
 
         fun findService(context: Context, serviceId: String?): JSONObject? {
@@ -403,7 +389,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
             return try {
                 val doc = readWidgetDoc(context) ?: return ""
                 val ms = doc.optLong("updatedAtMs", 0L)
-                if (ms > 0L) "更新于 " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms)) else ""
+                if (ms > 0L) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms)) else ""
             } catch (_: Exception) {
                 ""
             }
@@ -413,6 +399,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
             try { Color.parseColor(hex) } catch (_: Exception) { Color.GRAY }
 
         private fun showStatus(views: RemoteViews, text: String, color: String) {
+            views.setViewVisibility(R.id.w_note, View.GONE)
             views.setViewVisibility(R.id.w_windows, View.GONE)
             views.setViewVisibility(R.id.w_balance, View.GONE)
             views.setViewVisibility(R.id.w_status, View.VISIBLE)
@@ -916,6 +903,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             val windows: Int,
             val balance: Int,
             val status: Int,
+            val note: Int,
             val balanceValue: Int,
             val balanceSub: Int,
             val rows: IntArray,
@@ -928,20 +916,18 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
         private data class DoubleWidgetStyle(
             val dot: Float,
             val title: Float,
-            val updated: Float,
             val label: Float,
-            val reset: Float,
             val pct: Float,
             val balance: Float,
             val balanceSub: Float,
             val status: Float,
+            val note: Float,
             val rootHPad: Int,
             val rootVPad: Int,
             val headerBottom: Int,
             val rowGap: Int,
             val refreshSize: Float,
             val refreshPad: Int,
-            val barHeight: Float,
         )
 
         private val TOP = BlockIds(
@@ -953,6 +939,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             R.id.dw_top_windows,
             R.id.dw_top_balance,
             R.id.dw_top_status,
+            R.id.dw_top_note,
             R.id.dw_top_bal_value,
             R.id.dw_top_bal_sub,
             intArrayOf(R.id.dw_top_win0, R.id.dw_top_win1),
@@ -971,6 +958,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             R.id.dw_bottom_windows,
             R.id.dw_bottom_balance,
             R.id.dw_bottom_status,
+            R.id.dw_bottom_note,
             R.id.dw_bottom_bal_value,
             R.id.dw_bottom_bal_sub,
             intArrayOf(R.id.dw_bottom_win0, R.id.dw_bottom_win1),
@@ -991,9 +979,9 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                 context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
                     .getString("double_style_$id", "large")
             ) {
-                "compact" -> DoubleWidgetStyle(8.5f, 12f, 7.5f, 10.5f, 7.5f, 10.5f, 17f, 9.5f, 10.5f, 9, 6, 2, 3, 22f, 4, 4f)
-                "standard" -> DoubleWidgetStyle(9f, 12.5f, 8f, 11f, 8f, 11f, 18f, 10f, 11f, 10, 7, 3, 3, 23f, 4, 4.5f)
-                else -> DoubleWidgetStyle(9.5f, 13f, 8.5f, 11.5f, 8.5f, 11.5f, 19f, 10.5f, 11.5f, 11, 7, 3, 4, 24f, 4, 4.5f)
+                "compact" -> DoubleWidgetStyle(8.5f, 12f, 10.5f, 10.5f, 17f, 9.5f, 10.5f, 9f, 12, 8, 2, 3, 22f, 4)
+                "standard" -> DoubleWidgetStyle(9f, 12.5f, 11f, 11f, 18f, 10f, 11f, 9.5f, 13, 9, 3, 3, 23f, 4)
+                else -> DoubleWidgetStyle(9.5f, 13f, 11.5f, 11.5f, 19f, 10.5f, 11.5f, 10f, 14, 10, 3, 4, 24f, 4)
             }
         }
 
@@ -1008,20 +996,16 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             for (ids in listOf(TOP, BOTTOM)) {
                 UsageWidgetProvider.setSp(views, ids.dot, style.dot)
                 UsageWidgetProvider.setSp(views, ids.title, style.title)
-                UsageWidgetProvider.setSp(views, ids.updated, style.updated)
+                UsageWidgetProvider.setSp(views, ids.note, style.note)
                 UsageWidgetProvider.setSp(views, ids.balanceValue, style.balance)
                 UsageWidgetProvider.setSp(views, ids.balanceSub, style.balanceSub)
                 UsageWidgetProvider.setSp(views, ids.status, style.status)
                 views.setViewPadding(ids.header, 0, 0, 0, UsageWidgetProvider.dp(context, style.headerBottom))
                 for (i in 0 until 2) {
                     UsageWidgetProvider.setSp(views, ids.labels[i], style.label)
-                    UsageWidgetProvider.setSp(views, ids.resets[i], style.reset)
                     UsageWidgetProvider.setSp(views, ids.pcts[i], style.pct)
                     if (i > 0) {
                         views.setViewPadding(ids.rows[i], 0, UsageWidgetProvider.dp(context, style.rowGap), 0, 0)
-                    }
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        views.setViewLayoutHeight(ids.bars[i], style.barHeight, TypedValue.COMPLEX_UNIT_DIP)
                     }
                 }
             }
@@ -1045,39 +1029,31 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
             val refreshPending = PendingIntent.getBroadcast(context, 220_000 + id, refresh, flags)
             views.setOnClickPendingIntent(R.id.dw_refresh, refreshPending)
+            views.setOnClickPendingIntent(R.id.dw_refresh_hit, refreshPending)
+            val cfg = Intent(context, DoubleWidgetConfigActivity::class.java)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .setAction("double_cfg_$id")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             views.setOnClickPendingIntent(
-                R.id.dw_refresh_hit,
-                PendingIntent.getBroadcast(context, 230_000 + id, refresh, flags)
+                R.id.dw_root,
+                PendingIntent.getActivity(context, 240_000 + id, cfg, flags)
             )
 
             val prefs = context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
             val topId = prefs.getString("double_top_$id", null)
             val bottomId = prefs.getString("double_bottom_$id", null)
 
-            if (topId == null || bottomId == null) {
-                val cfg = Intent(context, DoubleWidgetConfigActivity::class.java)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                    .setAction("double_cfg_$id")
-                views.setOnClickPendingIntent(
-                    R.id.dw_root,
-                    PendingIntent.getActivity(context, 240_000 + id, cfg, flags)
-                )
-                showBlockStatus(views, TOP, "用量", "#8E8E93", "点击选择上方渠道")
-                showBlockStatus(views, BOTTOM, "2x2", "#8E8E93", "点击选择下方渠道")
-                mgr.updateAppWidget(id, views)
-                return
-            }
-
-            views.setOnClickPendingIntent(R.id.dw_root, refreshPending)
             renderBlock(context, views, TOP, topId)
             renderBlock(context, views, BOTTOM, bottomId)
             mgr.updateAppWidget(id, views)
         }
 
-        private fun renderBlock(context: Context, views: RemoteViews, ids: BlockIds, serviceId: String) {
+        private fun renderBlock(context: Context, views: RemoteViews, ids: BlockIds, serviceId: String?) {
             val svc = UsageWidgetProvider.findService(context, serviceId)
+            views.setTextColor(ids.updated, Color.parseColor("#9A9AA2"))
             if (svc == null) {
-                showBlockStatus(views, ids, UsageWidgetProvider.displayTitle(serviceId, "用量"), "#8E8E93", "打开 App 加载数据")
+                val prompt = if (serviceId == null) "点击选择渠道" else "点击重新选择渠道"
+                showBlockStatus(views, ids, UsageWidgetProvider.displayTitle(serviceId, "用量"), "#8E8E93", prompt)
                 return
             }
             val titlePrefix = if (svc.optBoolean("isCurrentAccount", false)) "当前 · " else ""
@@ -1089,7 +1065,6 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(ids.title, title)
             views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (_: Exception) { Color.GRAY })
             views.setTextViewText(ids.updated, UsageWidgetProvider.updatedText(context))
-            views.setTextColor(ids.updated, Color.parseColor("#6E6E73"))
 
             when (svc.optString("kind", "")) {
                 "loading" -> showBlockStatus(views, ids, title, accent, "加载中…")
@@ -1101,6 +1076,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                     svc.optString("message", "出错了").ifEmpty { "出错了" }
                 )
                 "ok" -> {
+                    UsageWidgetProvider.renderServiceNote(views, ids.note, svc)
                     val balance = svc.optJSONObject("balance")
                     val summary = UsageWidgetProvider.apiSummary(svc.optJSONObject("apiInfo"))
                     if (summary != null) {
@@ -1119,12 +1095,6 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                     } else {
                         renderBlockWindows(views, ids, svc.optJSONArray("windows"))
                     }
-                    val note = UsageWidgetProvider.serviceNote(svc)
-                    if (note.isNotEmpty()) {
-                        views.setViewVisibility(ids.status, View.VISIBLE)
-                        views.setTextViewText(ids.status, note)
-                        views.setTextColor(ids.status, Color.parseColor(if (svc.optBoolean("stale")) "#D29922" else "#8E8E93"))
-                    }
                 }
                 else -> showBlockStatus(views, ids, title, accent, "无数据")
             }
@@ -1141,6 +1111,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(ids.title, title)
             views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (_: Exception) { Color.GRAY })
             views.setTextViewText(ids.updated, "")
+            views.setViewVisibility(ids.note, View.GONE)
             views.setViewVisibility(ids.windows, View.GONE)
             views.setViewVisibility(ids.balance, View.GONE)
             views.setViewVisibility(ids.status, View.VISIBLE)
@@ -1153,13 +1124,6 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(ids.balance, View.GONE)
             views.setViewVisibility(ids.windows, View.VISIBLE)
             val n = wins?.length() ?: 0
-            if (n == 0) {
-                views.setViewVisibility(ids.windows, View.GONE)
-                views.setViewVisibility(ids.status, View.VISIBLE)
-                views.setTextViewText(ids.status, "无可展示窗口")
-                views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
-                return
-            }
             var rendered = 0
             for (i in 0 until 2) {
                 val w = if (i < n) wins?.optJSONObject(i) else null
@@ -1186,6 +1150,7 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                 }
             }
             if (rendered == 0) {
+                views.setViewVisibility(ids.note, View.GONE)
                 views.setViewVisibility(ids.windows, View.GONE)
                 views.setViewVisibility(ids.status, View.VISIBLE)
                 views.setTextViewText(ids.status, "无可展示窗口")

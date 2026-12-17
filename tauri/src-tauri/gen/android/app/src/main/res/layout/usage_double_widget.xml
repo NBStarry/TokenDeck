@@ -7,10 +7,10 @@
     android:orientation="vertical"
     android:gravity="top"
     android:background="@drawable/widget_bg"
-    android:paddingLeft="11dp"
-    android:paddingRight="11dp"
-    android:paddingTop="7dp"
-    android:paddingBottom="7dp">
+    android:paddingLeft="14dp"
+    android:paddingRight="14dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <LinearLayout
         android:id="@+id/dw_top_block"
@@ -32,7 +32,7 @@
                 android:layout_height="wrap_content"
                 android:text="●"
                 android:textColor="#8E8E93"
-                android:textSize="10sp"
+                android:textSize="9.5sp"
                 android:paddingEnd="5dp" />
             <TextView
                 android:id="@+id/dw_top_title"
@@ -50,8 +50,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text=""
-                android:textColor="#6E6E73"
-                android:textSize="8sp"
+                android:textColor="#9A9AA2"
+                android:textSize="9.5sp"
                 android:paddingEnd="7dp" />
             <LinearLayout
                 android:id="@+id/dw_refresh_hit"
@@ -94,8 +94,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text=""
-                        android:textColor="#C8C8CC"
-                        android:textSize="11sp"
+                        android:textColor="#E5E5EA"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:singleLine="true"
                         android:ellipsize="end" />
                     <TextView
@@ -103,8 +104,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text=""
-                        android:textColor="#6E6E73"
-                        android:textSize="8sp"
+                        android:textColor="#9A9AA2"
+                        android:textSize="9.5sp"
+                        android:includeFontPadding="false"
                         android:paddingEnd="6dp" />
                     <TextView
                         android:id="@+id/dw_top_win0_pct"
@@ -112,7 +114,8 @@
                         android:layout_height="wrap_content"
                         android:text=""
                         android:textColor="#FFFFFFFF"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:textStyle="bold" />
                 </LinearLayout>
                 <ProgressBar
@@ -120,7 +123,7 @@
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
                     android:layout_height="5dp"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="4dp"
                     android:max="100"
                     android:progress="0"
                     android:progressDrawable="@drawable/widget_progress" />
@@ -142,8 +145,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text=""
-                        android:textColor="#C8C8CC"
-                        android:textSize="11sp"
+                        android:textColor="#E5E5EA"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:singleLine="true"
                         android:ellipsize="end" />
                     <TextView
@@ -151,8 +155,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text=""
-                        android:textColor="#6E6E73"
-                        android:textSize="8sp"
+                        android:textColor="#9A9AA2"
+                        android:textSize="9.5sp"
+                        android:includeFontPadding="false"
                         android:paddingEnd="6dp" />
                     <TextView
                         android:id="@+id/dw_top_win1_pct"
@@ -160,7 +165,8 @@
                         android:layout_height="wrap_content"
                         android:text=""
                         android:textColor="#FFFFFFFF"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:textStyle="bold" />
                 </LinearLayout>
                 <ProgressBar
@@ -168,7 +174,7 @@
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
                     android:layout_height="5dp"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="4dp"
                     android:max="100"
                     android:progress="0"
                     android:progressDrawable="@drawable/widget_progress" />
@@ -194,7 +200,7 @@
                 android:layout_height="wrap_content"
                 android:text=""
                 android:textColor="#8E8E93"
-                android:textSize="10sp"
+                android:textSize="10.5sp"
                 android:paddingTop="1dp" />
         </LinearLayout>
 
@@ -204,14 +210,28 @@
             android:layout_height="wrap_content"
             android:text=""
             android:textColor="#8E8E93"
-            android:textSize="11sp" />
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/dw_top_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:paddingTop="4dp"
+            android:textColor="#AEAEB2"
+            android:textSize="10sp"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:ellipsize="end" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/dw_divider"
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="#2C2C2E"
+        android:layout_marginTop="3dp"
+        android:layout_marginBottom="3dp"
+        android:background="#1FFFFFFF"
         android:text="" />
 
     <LinearLayout
@@ -219,8 +239,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="vertical"
-        android:paddingTop="6dp">
+        android:orientation="vertical">
 
         <LinearLayout
             android:id="@+id/dw_bottom_header"
@@ -235,7 +254,8 @@
                 android:layout_height="wrap_content"
                 android:text="●"
                 android:textColor="#8E8E93"
-                android:textSize="10sp"
+                android:textSize="9.5sp"
+                android:includeFontPadding="false"
                 android:paddingEnd="5dp" />
             <TextView
                 android:id="@+id/dw_bottom_title"
@@ -245,6 +265,7 @@
                 android:text=""
                 android:textColor="#FFFFFFFF"
                 android:textSize="13sp"
+                android:includeFontPadding="false"
                 android:textStyle="bold"
                 android:singleLine="true"
                 android:ellipsize="end" />
@@ -253,8 +274,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text=""
-                android:textColor="#6E6E73"
-                android:textSize="8sp" />
+                android:textColor="#9A9AA2"
+                android:includeFontPadding="false"
+                android:textSize="9.5sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -277,8 +299,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text=""
-                        android:textColor="#C8C8CC"
-                        android:textSize="11sp"
+                        android:textColor="#E5E5EA"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:singleLine="true"
                         android:ellipsize="end" />
                     <TextView
@@ -286,8 +309,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text=""
-                        android:textColor="#6E6E73"
-                        android:textSize="8sp"
+                        android:textColor="#9A9AA2"
+                        android:textSize="9.5sp"
+                        android:includeFontPadding="false"
                         android:paddingEnd="6dp" />
                     <TextView
                         android:id="@+id/dw_bottom_win0_pct"
@@ -295,7 +319,8 @@
                         android:layout_height="wrap_content"
                         android:text=""
                         android:textColor="#FFFFFFFF"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:textStyle="bold" />
                 </LinearLayout>
                 <ProgressBar
@@ -303,7 +328,7 @@
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
                     android:layout_height="5dp"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="4dp"
                     android:max="100"
                     android:progress="0"
                     android:progressDrawable="@drawable/widget_progress" />
@@ -325,8 +350,9 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text=""
-                        android:textColor="#C8C8CC"
-                        android:textSize="11sp"
+                        android:textColor="#E5E5EA"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:singleLine="true"
                         android:ellipsize="end" />
                     <TextView
@@ -334,8 +360,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text=""
-                        android:textColor="#6E6E73"
-                        android:textSize="8sp"
+                        android:textColor="#9A9AA2"
+                        android:textSize="9.5sp"
+                        android:includeFontPadding="false"
                         android:paddingEnd="6dp" />
                     <TextView
                         android:id="@+id/dw_bottom_win1_pct"
@@ -343,7 +370,8 @@
                         android:layout_height="wrap_content"
                         android:text=""
                         android:textColor="#FFFFFFFF"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
+                        android:includeFontPadding="false"
                         android:textStyle="bold" />
                 </LinearLayout>
                 <ProgressBar
@@ -351,7 +379,7 @@
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="match_parent"
                     android:layout_height="5dp"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="4dp"
                     android:max="100"
                     android:progress="0"
                     android:progressDrawable="@drawable/widget_progress" />
@@ -377,7 +405,7 @@
                 android:layout_height="wrap_content"
                 android:text=""
                 android:textColor="#8E8E93"
-                android:textSize="10sp"
+                android:textSize="10.5sp"
                 android:paddingTop="1dp" />
         </LinearLayout>
 
@@ -387,6 +415,18 @@
             android:layout_height="wrap_content"
             android:text=""
             android:textColor="#8E8E93"
-            android:textSize="11sp" />
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/dw_bottom_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:paddingTop="4dp"
+            android:textColor="#AEAEB2"
+            android:textSize="10sp"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:ellipsize="end" />
     </LinearLayout>
 </LinearLayout>

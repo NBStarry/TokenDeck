@@ -9,6 +9,7 @@
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/usage_widget"
     android:configure="app.usagedashboard.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable"
     android:previewImage="@mipmap/ic_launcher"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" />

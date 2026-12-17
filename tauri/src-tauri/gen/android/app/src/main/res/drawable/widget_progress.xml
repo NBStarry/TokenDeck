@@ -3,16 +3,16 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
-            <corners android:radius="4dp" />
-            <solid android:color="#33FFFFFF" />
+            <corners android:radius="99dp" />
+            <solid android:color="#29FFFFFF" />
         </shape>
     </item>
     <item android:id="@android:id/progress">
-        <clip>
+        <scale android:scaleWidth="100%" android:scaleGravity="left">
             <shape android:shape="rectangle">
-                <corners android:radius="4dp" />
+                <corners android:radius="99dp" />
                 <solid android:color="#3FB950" />
             </shape>
-        </clip>
+        </scale>
     </item>
 </layer-list>
