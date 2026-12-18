@@ -211,6 +211,7 @@ mod tests {
         let yichuan = payload.services.iter().position(|s| s.config.id == "yichuan").unwrap();
         assert_eq!(payload.services[yichuan].config.fetcher, crate::models::FetcherKind::Yichuan);
         assert_eq!(services[yichuan]["id"], "yichuan");
+        assert_eq!(services[yichuan]["title"], "安澜智能");
         assert_eq!(services[yichuan]["apiInfo"]["models"], json!(["model-a", "model-z"]));
         assert_eq!(services[4]["apiInfo"]["quotas"][0]["remaining"], 874.5);
         assert_eq!(services[4]["apiInfo"]["quotas"][1]["resetsAt"], "2030-01-02T16:00:00Z");

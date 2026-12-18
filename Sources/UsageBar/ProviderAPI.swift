@@ -158,7 +158,7 @@ enum ProviderAPIImport {
         let definitions: [(String, String, String, FetcherKind)] = [
             ("deepseek", "DeepSeek", "#4D6BFE", .deepseek),
             ("yicloud", "易云 TokenFactory", "#8B5CF6", .yicloud),
-            ("yichuan", "Yichuan", "#0EA5E9", .yichuan),
+            ("yichuan", "安澜智能", "#0EA5E9", .yichuan),
             ("openrouter", "OpenRouter", "#A78BFA", .openRouter)
         ]
         guard !keys.isEmpty, keys.keys.allSatisfy({ id in definitions.contains { $0.0 == id } }),
@@ -181,6 +181,7 @@ enum ProviderAPIImport {
                                                    category: .apiUsage, fetcher: kind))
             }
         }
+        AppConfigStore.migrateLegacyServiceTitles(&next)
         config = next
     }
 }

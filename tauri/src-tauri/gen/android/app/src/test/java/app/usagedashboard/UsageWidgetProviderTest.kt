@@ -69,7 +69,7 @@ class UsageWidgetProviderTest {
         assertEquals(42, current.getJSONArray("windows").getJSONObject(0).getInt("pct"))
         val empty = JSONObject()
         val fallbacks = mapOf("phanthy-code" to ("Phanthy Code" to "#7C5CFC"),
-            "yicloud" to ("易云 TokenFactory" to "#8B5CF6"), "yichuan" to ("Yichuan" to "#0EA5E9"))
+            "yicloud" to ("易云 TokenFactory" to "#8B5CF6"), "yichuan" to ("安澜智能" to "#0EA5E9"))
         markFailedServices(empty, fallbacks.keys.toList(), "failed")
         assertFalse(empty.has("updatedAtMs"))
         for ((id, expected) in fallbacks) {

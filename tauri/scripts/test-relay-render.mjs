@@ -63,7 +63,7 @@ try {
 
   const yichuan = byId('yichuan');
   const htmlYichuan = render(Card, { props: { snapshot: yichuan } }).body;
-  assert.match(htmlYichuan, /Yichuan/);
+  assert.match(htmlYichuan, /安澜智能/);
   assert.match(htmlYichuan, /#0EA5E9/i);
   assert.match(htmlYichuan, /密钥查询正常/);
   assert.match(htmlYichuan, /暂不提供额度查询/);
@@ -366,7 +366,7 @@ try {
   assert.equal(brandColor({ id: 'antigravity-gemini', title: 'Gemini', accent: '#8E8E93', fetcher: 'unsupported' }), '#669DF6');
   assert.equal(brandColor({ id: 'antigravity-claude', title: 'AGY Claude', accent: '#8E8E93', fetcher: 'unsupported' }), '#E88B6B');
   assert.equal(brandColor({ id: 'yicloud', title: '易云', accent: '#4D6BFE', fetcher: 'yicloud' }), '#8B5CF6');
-  assert.equal(brandColor({ id: 'yichuan', title: 'Yichuan', accent: '#4D6BFE', fetcher: 'yichuan' }), '#0EA5E9');
+  assert.equal(brandColor({ id: 'yichuan', title: '安澜智能', accent: '#4D6BFE', fetcher: 'yichuan' }), '#0EA5E9');
   assert.equal(displayAccent('#A78BFA'), '#B388FF');
   assert.equal(displayAccent('#7C5CFC'), '#9B8CFF');
   assert.equal(displayAccent('#4D6BFE'), '#6CA0FF');
@@ -526,7 +526,7 @@ try {
 
   configStore.update((cfg) => ({ ...cfg, services: [yichuan.config] }));
   const yichuanSettings = render(SettingsView).body;
-  assert.match(yichuanSettings, /Yichuan.*模型列表.*更新时间/s);
+  assert.match(yichuanSettings, /安澜智能.*模型列表.*更新时间/s);
   assert.doesNotMatch(yichuanSettings, /当前余额|历史消耗|请求次数/);
 
   console.log('Relay, Yichuan, Phanthy, CodexCredits, Pairing, Antigravity, OpenRouter, RoutingCard, and SettingsView rendering checks passed');

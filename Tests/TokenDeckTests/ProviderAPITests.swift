@@ -77,7 +77,7 @@ final class ProviderAPITests: XCTestCase {
         try ProviderAPIImport.apply(["yichuan": " synthetic-key "], config: &config) { saved[$1] = $0 }
         let channel = try XCTUnwrap(config.services.first)
         XCTAssertEqual(channel.id, "yichuan")
-        XCTAssertEqual(channel.title, "Yichuan")
+        XCTAssertEqual(channel.title, "安澜智能")
         XCTAssertEqual(channel.accent, "#0EA5E9")
         XCTAssertEqual(channel.category, .apiUsage)
         XCTAssertEqual(channel.fetcher, .yichuan)
@@ -109,6 +109,26 @@ final class ProviderAPITests: XCTestCase {
         XCTAssertEqual((value["apiInfo"] as? [String: Any])?["models"] as? [String], ["model-a", "model-z"])
         XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("synthetic-key"))
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(config), as: UTF8.self).contains("synthetic-key"))
+    }
+
+    func testYichuanLegacyTitleMigrationPreservesCustomTitlesAndDoesNotRewriteOnLoad() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var config = AppConfig(refreshSeconds: 300, services: [
+            ServiceConfig(id: "yichuan", title: "Yichuan", accent: "#0EA5E9", enabled: false, fetcher: .yichuan),
+            ServiceConfig(id: "alias", title: "Yichuan", accent: "#123456", fetcher: .yichuan),
+            ServiceConfig(id: "custom", title: "我的渠道", accent: "#123456", fetcher: .yichuan),
+            ServiceConfig(id: "other", title: "Yichuan", accent: "#123456", fetcher: .newAPI)
+        ])
+        let original = try JSONEncoder().encode(config)
+        try original.write(to: url)
+        let loaded = AppConfigStore.load(configURL: url, agyAvailable: false)
+        XCTAssertEqual(loaded.services.prefix(4).map(\.title), ["安澜智能", "安澜智能", "我的渠道", "Yichuan"])
+        XCTAssertEqual(try Data(contentsOf: url), original)
+
+        try ProviderAPIImport.apply(["yichuan": "synthetic"], config: &config) { _, id in XCTAssertEqual(id, "yichuan") }
+        XCTAssertEqual(config.services.first?.title, "安澜智能")
+        XCTAssertEqual(config.services.first?.enabled, false)
     }
 
     func testFetchAuthenticationNetworkAndKeyErrorsAreSanitized() async throws {

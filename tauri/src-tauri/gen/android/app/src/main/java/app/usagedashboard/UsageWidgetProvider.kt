@@ -853,7 +853,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 "phanrouter" -> "PhanRouter"
                 "phanthy-code" -> "Phanthy Code"
                 "yicloud" -> "易云 TokenFactory"
-                "yichuan" -> "Yichuan"
+                "yichuan" -> "安澜智能"
                 "deepseek" -> "DeepSeek"
                 "openrouter" -> "OpenRouter"
                 "antigravity-gemini" -> "Gemini"

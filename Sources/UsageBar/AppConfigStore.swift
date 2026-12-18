@@ -23,6 +23,7 @@ enum AppConfigStore {
         if fm.fileExists(atPath: configURL.path) {
             if let data = try? Data(contentsOf: configURL),
                var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+                migrateLegacyServiceTitles(&cfg)
                 addPhanthyIfNeeded(&cfg)
                 ensureBuiltInAntigravityServices(&cfg, defaultEnabled: agyAvailable)
                 return cfg
@@ -41,6 +42,15 @@ enum AppConfigStore {
         ensureBuiltInAntigravityServices(&def, defaultEnabled: agyAvailable)
         try? save(def, to: configURL)
         return def
+    }
+
+    static func migrateLegacyServiceTitles(_ config: inout AppConfig) {
+        for (index, service) in config.services.enumerated() {
+            guard (service.id == "yichuan" || service.fetcher == .yichuan), service.title == "Yichuan" else { continue }
+            config.services[index] = ServiceConfig(id: service.id, title: "安澜智能", accent: service.accent,
+                                                   enabled: service.enabled, category: service.category, fetcher: service.fetcher,
+                                                   credentialFile: service.credentialFile, display: service.display)
+        }
     }
 
     static func addPhanthyIfNeeded(_ config: inout AppConfig) {
