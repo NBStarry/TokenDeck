@@ -1,7 +1,7 @@
 // Theme utilities: WCAG AA dark-surface colors, routing tier tokens,
 // time formatting, reset countdown, and 5h unstarted window helpers.
 
-import type { RoutingTier, UsageWindow } from './types';
+import type { RoutingTier, ServiceConfig, UsageWindow } from './types';
 
 export const THEME_COLORS = {
   cardBg: 'rgba(28, 28, 30, 0.9)',
@@ -48,6 +48,43 @@ export function displayAccent(accent: string | null | undefined, serviceId?: str
     }
   }
   return accent && accent.trim() ? accent : THEME_COLORS.subGray;
+}
+
+// Match macOS Theme.brandColor across Windows, Android, and web preview.
+export function brandColor(
+  config: Pick<ServiceConfig, 'id' | 'title' | 'accent' | 'fetcher'>
+): string {
+  const id = (config.id ?? '').trim().toLowerCase();
+  const isPhanRouter =
+    id === 'phanrouter' || (config.title ?? '').trim().toLowerCase() === 'phanrouter';
+  switch (config.fetcher) {
+    case 'codexWham':
+      return '#FFFFFF';
+    case 'claudeOauth':
+      return '#D97757';
+    case 'antigravityLocal':
+      if (id === 'antigravity-claude') return THEME_COLORS.agyClaude;
+      if (id === 'antigravity-gemini') return THEME_COLORS.gemini;
+      return displayAccent(config.accent, config.id);
+    case 'phanthyCode':
+      return '#27BFAE';
+    case 'deepseek':
+      return THEME_COLORS.deepseek;
+    case 'openRouter':
+      return THEME_COLORS.openRouter;
+    case 'yicloud':
+      return '#8B5CF6';
+    case 'yichuan':
+      return '#0EA5E9';
+    case 'newAPI':
+      return isPhanRouter ? THEME_COLORS.phanRouter : displayAccent(config.accent, config.id);
+    default:
+      if (id === 'antigravity-claude') return THEME_COLORS.agyClaude;
+      if (id === 'antigravity-gemini') return THEME_COLORS.gemini;
+      if (id === 'openrouter') return THEME_COLORS.openRouter;
+      if (isPhanRouter) return THEME_COLORS.phanRouter;
+      return displayAccent(config.accent, config.id);
+  }
 }
 
 // barColor returns a hex color for a usage percentage (used %).

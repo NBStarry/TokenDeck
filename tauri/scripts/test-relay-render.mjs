@@ -11,9 +11,9 @@ try {
   const { default: Pairing } = await server.ssrLoadModule('/src/lib/components/PairingView.svelte');
   const { default: Page } = await server.ssrLoadModule('/src/routes/+page.svelte');
   const { config: configStore, mobile: mobileStore } = await server.ssrLoadModule('/src/lib/store.ts');
-  const { cardSummary, cardSummarySegments } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
+  const { cardSummary, cardSummarySegments, collapsedQuotaBriefs } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
   const { creditAmount } = await server.ssrLoadModule('/src/lib/codexCredits.ts');
-  const { displayAccent, resetCountdown, isUnstartedFiveHourWindow } = await server.ssrLoadModule('/src/lib/theme.ts');
+  const { brandColor, displayAccent, resetCountdown, isUnstartedFiveHourWindow } = await server.ssrLoadModule('/src/lib/theme.ts');
 
   const appHtml = await readFile('src/app.html', 'utf8');
   assert.match(appHtml, /<html lang="zh-CN">/);
@@ -95,13 +95,13 @@ try {
   delete unavailableCredits.status.usage.resetCredits.credits;
   assert.match(render(Card, { props: { snapshot: unavailableCredits } }).body, /到期明细暂不可用/);
 
-  // ---- cardSummary plain-text backward compatibility ----
-  assert.match(cardSummary(phanthy.status, display), /云余874\.5.*非云余0/);
-  assert.match(cardSummary(quotaStale.status, display), /^缓存/);
+  // ---- cardSummary & collapsedQuotaBriefs (macOS parity) ----
+  assert.equal(cardSummary(phanthy.status, display), '云 12.6% · 本地 100%');
+  assert.match(cardSummary(quotaStale.status, display), /^缓存 · 云 比例不可用 · 本地 100%/);
   assert.equal(cardSummary({ kind: 'loading' }, display), '加载中…');
   assert.equal(cardSummary({ kind: 'error', message: 'failure' }, display), '加载失败');
-  assert.equal(cardSummary(phanthy.status, { ...display, balance: false, used: false }), '额度已隐藏');
-  assert.match(cardSummary(deepseek.status, display), /CNY.*USD/);
+  assert.equal(cardSummary(phanthy.status, { ...display, used: false }), '额度已隐藏');
+  assert.equal(cardSummary(deepseek.status, display), 'CNY 0.00 / USD 12.34');
   assert.equal(
     cardSummary(
       {
@@ -118,6 +118,76 @@ try {
     '余$0.04'
   );
 
+  // collapsedQuotaBriefs: Phanthy dual pools + invalid total + hidden
+  const phanthyBriefs = collapsedQuotaBriefs(phanthy.status, display);
+  assert.deepEqual(
+    phanthyBriefs.map((b) => [b.label, b.valueText, b.valueColor]),
+    [
+      ['云', '12.6%', '#3FB950'],
+      ['本地', '100%', '#F85149'],
+    ]
+  );
+  const invalidPhanthyBriefs = collapsedQuotaBriefs(quotaStale.status, display);
+  assert.equal(invalidPhanthyBriefs[0].valueText, '未知');
+  assert.equal(invalidPhanthyBriefs[0].tooltipText, '云 比例不可用');
+  assert.equal(invalidPhanthyBriefs[0].valueColor, '#8E8E93');
+  assert.deepEqual(collapsedQuotaBriefs(phanthy.status, { ...display, used: false }), []);
+
+  // Raw threshold boundary semantics (74.9 stays green, 75 amber, 89.9 amber, 90 red)
+  const thresholdStatus = {
+    kind: 'ok',
+    fetchedAt: '2030-01-01T00:00:00Z',
+    usage: {
+      plan: null,
+      windows: [
+        { label: '5 小时', pct: 74.9, resetAt: '2030-01-01T03:00:00Z' },
+        { label: '周', pct: 89.9, resetAt: '2030-01-05T00:00:00Z' },
+      ],
+      balance: null,
+    },
+  };
+  const thresholdBriefs = collapsedQuotaBriefs(thresholdStatus, display);
+  assert.equal(thresholdBriefs[0].valueText, '75%');
+  assert.equal(thresholdBriefs[0].valueColor, '#3FB950');
+  assert.equal(thresholdBriefs[1].valueText, '90%');
+  assert.equal(thresholdBriefs[1].valueColor, '#D29922');
+
+  // Balance / OpenRouter / DeepSeek collapsed summary preserves 11px regular + accent exception
+  const deepseekSegs = cardSummarySegments(deepseek.status, display, false, '#6CA0FF');
+  assert.equal(deepseekSegs.length, 2);
+  assert.equal(deepseekSegs[0].weight, 'regular');
+  assert.equal(deepseekSegs[0].fontSize, 11);
+  assert.equal(deepseekSegs[0].color, '#6CA0FF');
+  assert.equal(deepseekSegs[0].separator, 'slash');
+  assert.equal(deepseekSegs[0].tightLabel, false);
+
+  // Symbol currency in apiInfo.balances keeps space ("¥ 12.34"), and non-finite balances never emit NaN/Infinity
+  const symbolAndBadBalanceStatus = {
+    kind: 'ok',
+    fetchedAt: '2030-01-01T00:00:00Z',
+    usage: {
+      plan: null,
+      windows: [],
+      balance: null,
+      apiInfo: {
+        balances: [
+          { currency: '¥', total: 12.34, toppedUp: 12.34, granted: 0 },
+          { currency: 'USD', total: Number.NaN, toppedUp: 0, granted: 0 },
+        ],
+      },
+    },
+  };
+  assert.equal(cardSummary(symbolAndBadBalanceStatus, display), '¥ 12.34 / USD --');
+  assert.doesNotMatch(cardSummary(symbolAndBadBalanceStatus, display), /NaN|Infinity/);
+
+  // Long custom Phanthy title must NOT receive brand-fixed (allowing clean tail ellipsis instead of clipping)
+  const longPhanthy = structuredClone(phanthy);
+  longPhanthy.config.title = 'Phanthy Code · 超长自定义账号名称';
+  const htmlLongPhanthyCollapsed = render(Card, { props: { snapshot: longPhanthy, initialCollapsed: true } }).body;
+  assert.doesNotMatch(htmlLongPhanthyCollapsed, /brand-fixed/);
+  const htmlDefaultPhanthyCollapsed = render(Card, { props: { snapshot: phanthy, initialCollapsed: true } }).body;
+  assert.match(htmlDefaultPhanthyCollapsed, /brand-fixed/);
+
   // ---- Codex Credits rendering & helpers (oct-ui-baseline) ----
   for (const balance of [0.125, 1e-20, Number.MIN_VALUE]) {
     assert.notEqual(creditAmount({ balance, unlimited: false }), '0 credits');
@@ -131,8 +201,23 @@ try {
   assert.match(htmlCodexA, /余12,345\.6789 credits/);
   assert.match(htmlCodexB, /剩余额度.*暂不可用/);
   assert.doesNotMatch(htmlDeepSeek, /剩余额度/);
-  assert.match(cardSummary(codexA.status, display, true), /周.*余12,345\.6789 credits/);
+  // Collapsed Codex omits credits (macOS parity) so narrow cards retain account name + full quota %
+  assert.equal(cardSummary(codexA.status, display, true), '周 42%');
+  assert.doesNotMatch(cardSummary(codexA.status, display, true), /credits/);
   assert.doesNotMatch(cardSummary(codexA.status, { ...display, balance: false }, true), /credits/);
+
+  // Collapsed Codex card retains full multi-account title, current pill, quota brief, and no redundant "缓存 ·" text on stale
+  const htmlCodexACollapsed = render(Card, { props: { snapshot: codexA, initialCollapsed: true } }).body;
+  assert.match(htmlCodexACollapsed, /Codex · 示例甲/);
+  assert.match(htmlCodexACollapsed, /current-pill/);
+  assert.match(htmlCodexACollapsed, /class="title[^"]*"[^>]*style="color: #FFFFFF;"/i);
+  assert.match(htmlCodexACollapsed, /quota-briefs/);
+  assert.doesNotMatch(htmlCodexACollapsed, /credits/);
+
+  const htmlCodexBCollapsed = render(Card, { props: { snapshot: codexB, initialCollapsed: true } }).body;
+  assert.match(htmlCodexBCollapsed, /Codex · 示例乙/);
+  assert.match(htmlCodexBCollapsed, /class="warning\b/);
+  assert.doesNotMatch(htmlCodexBCollapsed, /summary-prefix/);
 
   const hiddenCredits = structuredClone(codexA);
   hiddenCredits.config.display.balance = false;
@@ -198,14 +283,14 @@ try {
   assert.match(htmlAgyClaude, /首次请求后启动 5 小时计时窗口/);
   assert.doesNotMatch(htmlAgyClaude, /Opus|Neon|Carbon|plan-badge/);
 
-  // Collapsed Antigravity Claude shows "5时 未启" + vertical pipe separator + brand-colored title
+  // Collapsed Antigravity Claude shows "5时 未启" + vertical divider + brand-colored title
   const htmlAgyClaudeCollapsed = render(Card, {
     props: { snapshot: agyClaude, initialCollapsed: true },
   }).body;
   assert.match(htmlAgyClaudeCollapsed, /aria-expanded="false"/);
   assert.match(htmlAgyClaudeCollapsed, /5时/);
   assert.match(htmlAgyClaudeCollapsed, /未启/);
-  assert.match(htmlAgyClaudeCollapsed, /\|/);
+  assert.match(htmlAgyClaudeCollapsed, /quota-divider/);
   assert.match(cardSummary(agyClaude.status, display), /5时 未启 \| 周/);
 
   // Collapsed error card uses red #F85149 (class is-error) rather than amber
@@ -270,7 +355,17 @@ try {
   assert.match(htmlORAccount, /账户累计消耗 \$18\.40/);
   assert.equal(cardSummary(openRouterAccount.status, display), '账户余$31.60');
 
-  // ---- Theme WCAG AA contrast brightening & >=24h resetCountdown ----
+  // ---- Theme brandColor (macOS parity), WCAG AA contrast brightening & >=24h resetCountdown ----
+  assert.equal(brandColor({ id: 'codex-1', title: 'Codex · 北桥', accent: '#10A37F', fetcher: 'codexWham' }), '#FFFFFF');
+  assert.equal(brandColor({ id: 'phanthy-code', title: 'Phanthy Code', accent: '#614AFC', fetcher: 'phanthyCode' }), '#27BFAE');
+  assert.equal(brandColor({ id: 'claude', title: 'Claude', accent: '#FFFFFF', fetcher: 'claudeOauth' }), '#D97757');
+  assert.equal(brandColor({ id: 'deepseek', title: 'DeepSeek', accent: '#4D6BFE', fetcher: 'deepseek' }), '#6CA0FF');
+  assert.equal(brandColor({ id: 'openrouter', title: 'OpenRouter', accent: '#A78BFA', fetcher: 'unsupported' }), '#B388FF');
+  assert.equal(brandColor({ id: 'phanrouter', title: 'PhanRouter', accent: '#7C5CFC', fetcher: 'newAPI' }), '#9B8CFF');
+  assert.equal(brandColor({ id: 'antigravity-gemini', title: 'Gemini', accent: '#8E8E93', fetcher: 'unsupported' }), '#669DF6');
+  assert.equal(brandColor({ id: 'antigravity-claude', title: 'AGY Claude', accent: '#8E8E93', fetcher: 'unsupported' }), '#E88B6B');
+  assert.equal(brandColor({ id: 'yicloud', title: '易云', accent: '#4D6BFE', fetcher: 'yicloud' }), '#8B5CF6');
+  assert.equal(brandColor({ id: 'yichuan', title: 'Yichuan', accent: '#4D6BFE', fetcher: 'yichuan' }), '#0EA5E9');
   assert.equal(displayAccent('#A78BFA'), '#B388FF');
   assert.equal(displayAccent('#7C5CFC'), '#9B8CFF');
   assert.equal(displayAccent('#4D6BFE'), '#6CA0FF');
