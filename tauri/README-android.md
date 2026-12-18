@@ -156,9 +156,9 @@ npx tauri android build        # 其余环境变量同上
 平台判定走 Rust `is_mobile` 命令（`cfg!(mobile)`，由 tauri-build 注入），前端
 `store.ts` 的 `mobile` store 在 `init()` 时一次性读取，运行期不变。
 
-- **隐藏 quit**：移动端无"退出"概念（返回/Home 键管理生命周期），`+page.svelte`
+- **隐藏 quit**：移动端无"退出"概念（返回/Home 键管理生命周期），`src/App.svelte`
   footer 的退出按钮按 `$mobile` 隐藏。
-- **安全区**：`app.html` viewport 加 `viewport-fit=cover`，`.root` padding 叠加
+- **安全区**：`index.html` viewport 加 `viewport-fit=cover`，`.root` padding 叠加
   `env(safe-area-inset-*)`（桌面端解析为 0，移动端避开状态栏/挖孔/底部手势条）。
 - **凭证 app 内录入（Phase 2）**：手机沙盒里没法把 JSON 文件丢进 config 目录，
   设置页对每个 `newAPI` 服务提供"凭证录入"表单（baseUrl / accessToken / userId /

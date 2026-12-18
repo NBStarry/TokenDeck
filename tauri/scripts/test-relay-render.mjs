@@ -9,15 +9,16 @@ try {
   const { default: RoutingCard } = await server.ssrLoadModule('/src/lib/components/RoutingCard.svelte');
   const { default: SettingsView } = await server.ssrLoadModule('/src/lib/components/SettingsView.svelte');
   const { default: Pairing } = await server.ssrLoadModule('/src/lib/components/PairingView.svelte');
-  const { default: Page } = await server.ssrLoadModule('/src/routes/+page.svelte');
+  const { default: Page } = await server.ssrLoadModule('/src/App.svelte');
   const { config: configStore, mobile: mobileStore } = await server.ssrLoadModule('/src/lib/store.ts');
   const { cardSummary, cardSummarySegments, collapsedQuotaBriefs } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
   const { creditAmount } = await server.ssrLoadModule('/src/lib/codexCredits.ts');
   const { brandColor, displayAccent, resetCountdown, isUnstartedFiveHourWindow, tierLabel } = await server.ssrLoadModule('/src/lib/theme.ts');
 
-  const appHtml = await readFile('src/app.html', 'utf8');
+  const appHtml = await readFile('index.html', 'utf8');
   assert.match(appHtml, /<html lang="zh-CN">/);
   assert.match(appHtml, /<title>TokenDeck<\/title>/);
+  assert.doesNotMatch(appHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
 
   const fixture = JSON.parse(await readFile('src-tauri/tests/fixtures/mac-relay.json', 'utf8'));
   const display = Object.fromEntries(
