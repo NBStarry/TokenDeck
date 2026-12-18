@@ -40,6 +40,7 @@ struct CodexAccountSwitcher {
     }
 
     func switchAccount(to target: CredentialStore.CodexCreds,
+                       savedAccountIDs: Set<String>,
                        savePrevious: (CredentialStore.CodexCreds) throws -> Void,
                        beforeCommit: () throws -> Void = {}) throws {
         guard target.canLoginToCLI else { throw SwitchError.incomplete }
@@ -65,10 +66,11 @@ struct CodexAccountSwitcher {
                   case .ok(let previous) = CredentialStore.parseCodexCredentials(original), previous.canLoginToCLI else {
                 throw SwitchError.unsupported
             }
-            try savePrevious(previous)
+            if savedAccountIDs.contains(previous.identity) { try savePrevious(previous) }
         }
         let data = try target.cliAuthData()
         guard case .ok(let decoded) = CredentialStore.parseCodexCredentials(data), decoded.identity == target.identity else { throw SwitchError.invalid }
+        try fm.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let staged = home.appendingPathComponent(".tokendeck-auth-" + UUID().uuidString)
         guard fm.createFile(atPath: staged.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw SwitchError.writeFailed }
         defer { try? fm.removeItem(at: staged) }

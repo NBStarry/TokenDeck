@@ -103,7 +103,7 @@ final class PreviewScenario: ObservableObject {
         dependencies.savedCredentials = { self.saved[$0] }
         dependencies.saveCredentials = { self.saved[$0.identity] = $0 }
         dependencies.removeCredentials = { self.saved[$0] = nil }
-        dependencies.switchCredentials = { target in
+        dependencies.switchCredentials = { target, _ in
             guard let index = self.creds.firstIndex(of: target) else { return }
             self.currentIndex = self.redirectSwitch ? (index + 1) % self.creds.count : index
             self.redirectSwitch = false
@@ -200,9 +200,11 @@ final class PreviewScenario: ObservableObject {
 
     func appSwitch(redirect: Bool) {
         let target = ((currentIndex ?? -1) + 1) % creds.count
-        redirectSwitch = redirect
-        store.switchCLIAccount(creds[target].identity)
-        redirectSwitch = false
+        Task {
+            redirectSwitch = redirect
+            await store.switchCLIAccount(creds[target].identity)
+            redirectSwitch = false
+        }
     }
 
     func unreadable() {

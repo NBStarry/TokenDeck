@@ -69,16 +69,16 @@ fn round_pct(x: f64) -> f64 {
 
 #[cfg(not(mobile))]
 pub fn parse_claude(v: &Value, status: u16) -> Result<Usage, String> {
-    let data = match v.as_object() {
-        Some(_) => v,
-        None => return Err("接口返回结构异常".to_string()),
-    };
     if status == 401 {
         return Err("Claude 登录已过期,请重新登录".to_string());
     }
     if !(200..300).contains(&status) {
         return Err(format!("接口请求失败 (HTTP {})", status));
     }
+    let data = match v.as_object() {
+        Some(_) => v,
+        None => return Err("接口返回结构异常".to_string()),
+    };
 
     let mut windows: Vec<UsageWindow> = Vec::new();
     for (key, label) in [("five_hour", "5 小时"), ("seven_day", "周")] {
@@ -159,16 +159,16 @@ fn codex_reset_at(w: &Value) -> Option<DateTime<Utc>> {
 
 #[cfg(not(mobile))]
 pub fn parse_codex(v: &Value, status: u16) -> Result<Usage, String> {
-    let data = match v.as_object() {
-        Some(_) => v,
-        None => return Err("接口返回结构异常".to_string()),
-    };
     if status == 401 {
         return Err("Codex 登录已过期,运行 codex login 刷新".to_string());
     }
     if !(200..300).contains(&status) {
         return Err(format!("接口请求失败 (HTTP {})", status));
     }
+    let data = match v.as_object() {
+        Some(_) => v,
+        None => return Err("接口返回结构异常".to_string()),
+    };
 
     // 部分情况下接口以 200 返回错误信封。
     if let Some(err) = data.get("error").filter(|x| x.is_object()) {
@@ -203,10 +203,18 @@ pub fn parse_codex(v: &Value, status: u16) -> Result<Usage, String> {
     .or_else(|| pick_dict(rl, &["secondary_window"]));
 
     let mut windows: Vec<UsageWindow> = Vec::new();
-    for (w, label) in [(five_hour, "5 小时"), (weekly, "周")] {
+    for (w, fallback) in [(five_hour, "5 小时"), (weekly, "周")] {
         let w = match w {
             Some(w) => w,
             None => continue,
+        };
+        let label = match w.get("limit_window_seconds") {
+            None => fallback,
+            Some(seconds) => match numeric(seconds) {
+                Some(18_000.0) => "5 小时",
+                Some(604_800.0) => "周",
+                _ => continue,
+            },
         };
         let pct = match used_pct(w) {
             Some(p) => p,
@@ -243,13 +251,16 @@ pub fn parse_newapi_self(
     _currency: &str,
     title: &str,
 ) -> Result<(f64, f64, Option<i64>), String> {
+    if status == 401 {
+        return Err(format!("{} 访问令牌已失效,请重新生成", title));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("接口请求失败 (HTTP {})", status));
+    }
     let obj = match v.as_object() {
         Some(_) => v,
         None => return Err("接口返回结构异常".to_string()),
     };
-    if status == 401 {
-        return Err(format!("{} 访问令牌已失效,请重新生成", title));
-    }
     if obj.get("success").and_then(|s| s.as_bool()) == Some(false) {
         let msg = obj
             .get("message")
@@ -398,7 +409,9 @@ pub fn infer_vendor(model: &str) -> String {
 pub async fn fetch_relay(
     relay: &crate::models::RelayConfig,
 ) -> Result<crate::state::RelayPayload, String> {
-    let url = format!("{}/usage", relay.url.trim_end_matches('/'));
+    // 历史配置可能未经过当前的明文地址限制。
+    let relay = crate::pairing::validate_relay(&relay.url, &relay.secret)?;
+    let url = format!("{}/usage", relay.url);
     let bearer = format!("Bearer {}", relay.secret);
     let (value, status) = crate::http::get_json_direct(&url, &[("Authorization", &bearer)])
         .await
@@ -580,6 +593,21 @@ mod tests {
     }
 
     #[test]
+    fn null_body_preserves_login_and_http_errors() {
+        let newapi = |status| parse_newapi_self(&Value::Null, status, 500000.0, "$", "X");
+        assert!(parse_claude(&Value::Null, 401).unwrap_err().contains("过期"));
+        assert!(parse_codex(&Value::Null, 401).unwrap_err().contains("过期"));
+        assert!(newapi(401).unwrap_err().contains("令牌已失效"));
+        for error in [
+            parse_claude(&Value::Null, 502).unwrap_err(),
+            parse_codex(&Value::Null, 502).unwrap_err(),
+            newapi(502).unwrap_err(),
+        ] {
+            assert!(error.contains("HTTP 502"));
+        }
+    }
+
+    #[test]
     fn codex_purchased_credits_are_independent_and_validated() {
         let base = json!({"primary_window": {"used_percent": 30}});
         assert!(parse_codex(&base, 200).unwrap().codex_credits.is_none());
@@ -610,8 +638,33 @@ mod tests {
             }
         });
         let u = parse_codex(&v, 200).unwrap();
+        assert_eq!(u.windows[0].label, "5 小时");
+        assert_eq!(u.windows[1].label, "周");
         assert_eq!(u.windows[0].pct, 70.0);
         assert_eq!(u.windows[1].pct, 12.0);
+    }
+
+    #[test]
+    fn codex_weekly_only_primary_is_not_five_hour() {
+        let input = json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 604800, "used_percent": 62}
+        }});
+        let windows = parse_codex(&input, 200).unwrap().windows;
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].label, "周");
+        assert_eq!(windows[0].pct, 62.0);
+    }
+
+    #[test]
+    fn codex_skips_unknown_durations_and_prefers_duration_over_slot() {
+        let input = json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 3600, "used_percent": 10},
+            "secondary_window": {"limit_window_seconds": 18000, "used_percent": 20}
+        }});
+        let windows = parse_codex(&input, 200).unwrap().windows;
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].label, "5 小时");
+        assert_eq!(windows[0].pct, 20.0);
     }
 
     #[test]

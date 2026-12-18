@@ -16,7 +16,7 @@ struct CodexAccountSettingsView: View {
             Button("添加账号") { CodexLoginController.shared.show(store: store) }
                 .accessibilityIdentifier("login-codex-account")
             DisclosureGroup("其他添加方式") {
-                Button("添加／更新当前登录账号") { importError = nil; store.addCurrentAccount() }
+                Button("添加／更新当前登录账号") { importError = nil; Task { await store.addCurrentAccount() } }
                     .accessibilityIdentifier("add-codex-account")
                 Button("从独立登录目录导入…") { importError = nil; showingImporter = true }
                     .accessibilityIdentifier("import-codex-account")
@@ -39,15 +39,17 @@ struct CodexAccountSettingsView: View {
                     if account.id == store.currentAccountID { Text("当前使用").foregroundColor(.green) }
                     if account.id != store.currentAccountID {
                         Button("设为 CLI 当前账号") {
-                            if store.needsCLILogin(account.id) {
-                                login.show(store: store, expectedID: account.id, switchAfterLogin: true)
-                            } else { store.switchCLIAccount(account.id) }
+                            Task {
+                                await store.switchCLIAccount(account.id) {
+                                    login.show(store: store, expectedID: account.id, switchAfterLogin: true)
+                                }
+                            }
                         }
                         .disabled(login.running || login.canRetrySave || store.isSwitchingAccount)
                     }
                     HStack {
                         Button("重新登录") { CodexLoginController.shared.show(store: store, expectedID: account.id) }
-                        Button("移除") { importError = nil; store.removeAccount(account.id) }
+                        Button("移除") { importError = nil; Task { await store.removeAccount(account.id) } }
                     }
                 }
             }
@@ -65,7 +67,7 @@ struct CodexAccountSettingsView: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.folder, .json]) { result in
             importError = nil
             switch result {
-            case .success(let url): store.importAccount(from: url)
+            case .success(let url): Task { await store.importAccount(from: url) }
             case .failure: importError = "无法打开所选登录文件，请重试"
             }
         }

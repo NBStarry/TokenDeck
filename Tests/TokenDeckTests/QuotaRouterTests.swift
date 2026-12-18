@@ -106,6 +106,31 @@ final class QuotaRouterTests: XCTestCase {
         XCTAssertEqual(snap.pools.claude.tier, .unknown)
     }
 
+    func testCodexHysteresisAppliesOnlyToTheSamePrimaryAccount() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func account(_ id: String, remaining: Double) -> QuotaRouter.CodexAccountInput {
+            .init(serviceId: id, orderIndex: 0, plan: nil, rem5h: remaining, reset5hAt: nil,
+                  remWk: nil, resetWkAt: nil, syncedAt: now, isStale: false, isHealthy: true,
+                  resetCreditsApplicable: 0, earliestCreditExpiresAt: nil)
+        }
+
+        let initial = QuotaRouter.evaluate(antigravity: nil, codexAccounts: [account("codex-a", remaining: 8)],
+                                           currentAccountID: "codex-a", now: now)
+        XCTAssertEqual(initial.pools.codex.tier, .critical)
+        let previous = QuotaRouter.PreviousState(snapshot: initial)
+        let accounts = [account("codex-a", remaining: 22), account("codex-b", remaining: 22)]
+        let later = now.addingTimeInterval(60)
+        let same = QuotaRouter.evaluate(antigravity: nil, codexAccounts: accounts,
+                                        currentAccountID: "codex-a", previous: previous, now: later)
+        XCTAssertEqual(same.pools.codex.tier, .critical)
+        XCTAssertEqual(same.pools.codex.tierChangedAt, initial.pools.codex.tierChangedAt)
+        let switched = QuotaRouter.evaluate(antigravity: nil, codexAccounts: accounts,
+                                            currentAccountID: "codex-b", previous: previous, now: later)
+        XCTAssertEqual(switched.pools.codex.tier, .throttled)
+        XCTAssertNil(switched.pools.codex.prevTier)
+        XCTAssertEqual(switched.pools.codex.tierChangedAt, QuotaRouter.formatISO(later))
+    }
+
     func testCodexExactCurrentLockHealthyBackupFilterAndSchema() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let reset5h = now.addingTimeInterval(3600)

@@ -400,7 +400,7 @@ final class AccountTests: XCTestCase {
         fixture.current = credentials(0)
         let store = UsageStore(config: fixture.config(count: 1), dependencies: fixture.dependencies())
         await fixture.requests.configure(values: [imported.identity: 99])
-        store.importAccount(from: directory)
+        await store.importAccount(from: directory)
         await store.refresh()
         XCTAssertEqual(store.config.codexAccounts.count, 2)
         XCTAssertEqual(store.currentAccountID, credentials(0).identity)
@@ -411,7 +411,7 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(fixture.saved[imported.identity], imported)
         XCTAssertNotNil(store.accountNotice)
         XCTAssertNil(store.accountError)
-        store.importAccount(from: file)
+        await store.importAccount(from: file)
         XCTAssertEqual(store.config.codexAccounts.count, 2)
         XCTAssertEqual(store.config.codexAccounts.last?.name, imported.displayName)
         XCTAssertEqual(try Data(contentsOf: file), data)
@@ -419,24 +419,24 @@ final class AccountTests: XCTestCase {
         fixture.failSave = true
         let rotatedData = try JSONSerialization.data(withJSONObject: ["tokens": ["access_token": token + "-rotated", "account_id": "imported-workspace"]])
         try rotatedData.write(to: file)
-        store.importAccount(from: file)
+        await store.importAccount(from: file)
         XCTAssertEqual(fixture.saved[imported.identity], imported)
         XCTAssertNotNil(store.accountError)
         XCTAssertNil(store.accountNotice)
         XCTAssertEqual(try Data(contentsOf: file), rotatedData)
     }
 
-    @MainActor func testInvalidImportsDoNotPersistAccountsOrCredentials() throws {
+    @MainActor func testInvalidImportsDoNotPersistAccountsOrCredentials() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let fixture = Fixture()
         let store = UsageStore(config: fixture.config(count: 0), dependencies: fixture.dependencies())
-        store.importAccount(from: directory)
+        await store.importAccount(from: directory)
         XCTAssertNotNil(store.accountError)
         for contents in ["not json", "{}", "{\"OPENAI_API_KEY\":\"synthetic\"}"] {
             try Data(contents.utf8).write(to: directory.appendingPathComponent("auth.json"))
-            store.importAccount(from: directory)
+            await store.importAccount(from: directory)
             XCTAssertNotNil(store.accountError)
             XCTAssertNil(store.accountNotice)
             XCTAssertTrue(store.config.codexAccounts.isEmpty)
@@ -465,9 +465,9 @@ final class AccountTests: XCTestCase {
         let fixture = Fixture()
         fixture.current = credentials(0)
         let store = UsageStore(config: fixture.config(count: 0), dependencies: fixture.dependencies())
-        store.addCurrentAccount()
+        await store.addCurrentAccount()
         fixture.current = credentials(0, token: "SECRET-ROTATED")
-        store.addCurrentAccount()
+        await store.addCurrentAccount()
         XCTAssertEqual(store.config.codexAccounts.count, 1)
         XCTAssertEqual(store.config.codexAccounts.first?.name, credentials(0).displayName)
         XCTAssertEqual(fixture.saved[credentials(0).identity]?.accessToken, "SECRET-ROTATED")
@@ -690,7 +690,7 @@ final class AccountTests: XCTestCase {
         }
     }
 
-    @MainActor func testRemovalCommitsOnceEvenWhenCredentialCleanupFails() {
+    @MainActor func testRemovalCommitsOnceEvenWhenCredentialCleanupFails() async {
         let a = credentials(0).identity, b = credentials(1).identity
         for cleanupFails in [false, true] {
             let fixture = Fixture()
@@ -708,7 +708,7 @@ final class AccountTests: XCTestCase {
             let store = UsageStore(config: config, dependencies: dependencies)
             XCTAssertEqual(store.activeAlertCount, 1)
             XCTAssertEqual(store.routingSnapshot?.pools.codex.primary?.serviceId, a)
-            store.removeAccount(a)
+            await store.removeAccount(a)
             XCTAssertEqual(fixture.saveCount, 1)
             XCTAssertEqual(fixture.persisted?.codexAccounts.map(\.id), [b])
             XCTAssertEqual(fixture.persisted?.cardOrder, ["claude", b])
@@ -725,6 +725,32 @@ final class AccountTests: XCTestCase {
         }
     }
 
+    @MainActor func testRemovalPublishesBeforeCleanupAndRejectsConcurrentSave() async {
+        let fixture = Fixture()
+        let removed = credentials(0), other = credentials(1)
+        let config = fixture.config(count: 2)
+        var dependencies = fixture.dependencies()
+        weak var activeStore: UsageStore?
+        dependencies.removeCredentials = { id in
+            let store = try XCTUnwrap(activeStore)
+            XCTAssertTrue(store.isSwitchingAccount)
+            XCTAssertEqual(store.config.codexAccounts.map(\.id), [other.identity])
+            let saved = await store.saveAccount(removed)
+            XCTAssertFalse(saved)
+            store.setRefreshSeconds(600)
+            fixture.saved[id] = nil
+        }
+        let store = UsageStore(config: config, dependencies: dependencies)
+        activeStore = store
+        await store.removeAccount(removed.identity)
+        XCTAssertFalse(store.isSwitchingAccount)
+        XCTAssertEqual(store.config.refreshSeconds, 600)
+        XCTAssertEqual(fixture.persisted?.codexAccounts.map(\.id), [other.identity])
+        let staleLogin = await store.saveAccount(removed, expectedID: removed.identity)
+        XCTAssertFalse(staleLogin)
+        XCTAssertNil(fixture.saved[removed.identity])
+    }
+
     @MainActor func testRemovalDuringRefreshCannotRestoreAccountOrWriteCache() async {
         let fixture = Fixture()
         let config = fixture.config(count: 3)
@@ -733,7 +759,7 @@ final class AccountTests: XCTestCase {
         let task = Task { await store.refresh() }
         while await fixture.requests.calls == 0 { await Task.yield() }
         let id = credentials(1).identity
-        store.removeAccount(id)
+        await store.removeAccount(id)
         await task.value
         XCTAssertFalse(store.states.contains { $0.id == id })
         XCTAssertNil(fixture.saved[id])
@@ -779,33 +805,35 @@ final class AccountTests: XCTestCase {
         XCTAssertTrue(fixture.notifications.isEmpty)
     }
 
-    @MainActor func testReloginRejectsDifferentIdentityWithoutPersisting() {
+    @MainActor func testReloginRejectsDifferentIdentityWithoutPersisting() async {
         let fixture = Fixture()
         fixture.current = credentials(0)
         let store = UsageStore(config: fixture.config(count: 1), dependencies: fixture.dependencies())
-        XCTAssertFalse(store.saveAccount(credentials(1), expectedID: credentials(0).identity))
+        let saved = await store.saveAccount(credentials(1), expectedID: credentials(0).identity)
+        XCTAssertFalse(saved)
         XCTAssertNil(fixture.persisted)
         XCTAssertNil(fixture.saved[credentials(1).identity])
         XCTAssertEqual(store.currentAccountID, credentials(0).identity)
         XCTAssertNotNil(store.accountError)
     }
 
-    @MainActor func testFailedConfigSavePreservesPublishedConfiguration() {
+    @MainActor func testFailedConfigSavePreservesPublishedConfiguration() async {
         let fixture = Fixture()
         let store = UsageStore(config: fixture.config(count: 1), dependencies: fixture.dependencies())
         fixture.failSave = true
-        XCTAssertFalse(store.saveAccount(credentials(0)))
+        let saved = await store.saveAccount(credentials(0))
+        XCTAssertFalse(saved)
         XCTAssertEqual(store.config.codexAccounts.first?.name, "Account 0")
         XCTAssertNotNil(store.configSaveError)
     }
 
-    @MainActor func testFailedSaveDoesNotEraseOrRetainUnregisteredCredentials() {
+    @MainActor func testFailedSaveDoesNotEraseOrRetainUnregisteredCredentials() async {
         let fixture = Fixture()
         var config = fixture.config(count: 1)
         config.cardOrder = [credentials(0).identity]
         let store = UsageStore(config: config, dependencies: fixture.dependencies())
         fixture.failSave = true
-        store.removeAccount(credentials(0).identity)
+        await store.removeAccount(credentials(0).identity)
         XCTAssertNotNil(fixture.saved[credentials(0).identity])
         XCTAssertEqual(store.config.codexAccounts.count, 1)
         XCTAssertEqual(store.config.cardOrder, config.cardOrder)
@@ -814,7 +842,7 @@ final class AccountTests: XCTestCase {
         XCTAssertNil(store.accountNotice)
         XCTAssertNotNil(store.accountError)
         fixture.current = credentials(1)
-        store.addCurrentAccount()
+        await store.addCurrentAccount()
         XCTAssertNil(fixture.saved[credentials(1).identity])
         XCTAssertEqual(store.config.codexAccounts.count, 1)
     }
@@ -826,7 +854,7 @@ final class AccountTests: XCTestCase {
         let store = UsageStore(config: fixture.config(count: 1), dependencies: fixture.dependencies())
         await store.refresh()
         XCTAssertEqual(store.activeAlertCount, 1)
-        store.removeAccount(credentials(0).identity)
+        await store.removeAccount(credentials(0).identity)
         XCTAssertTrue(store.config.codexAccounts.isEmpty)
         XCTAssertTrue(store.states.first?.isCurrentAccount == true)
         XCTAssertTrue(store.states.first?.config.title.contains("未保存") == true)

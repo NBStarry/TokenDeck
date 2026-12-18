@@ -16,7 +16,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -24,6 +27,8 @@ import java.util.Date
 import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 // 单服务主屏小组件:每个实例绑定一个渠道(WidgetConfigActivity 选定,存 SharedPreferences),
@@ -46,20 +51,13 @@ class UsageWidgetProvider : AppWidgetProvider() {
                             .getString("svc_$id", null)
                     )
                 }
-                val pending = goAsync()
-                Thread {
-                    try {
-                        refreshAllWidgetsInBackground(context, requestedIds)
-                    } finally {
-                        pending.finish()
-                    }
-                }.start()
+                requestRefresh(this, context, requestedIds)
             }
         }
     }
 
     override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
-        for (id in ids) renderOne(context, mgr, id)
+        updateFromSystem(this, context, mgr, ids, double = false)
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -75,22 +73,73 @@ class UsageWidgetProvider : AppWidgetProvider() {
         private const val ACTION_REFRESH = "app.usagedashboard.WIDGET_REFRESH"
         const val ACTION_RENDER = "app.usagedashboard.WIDGET_RENDER"
 
-        // 收紧超时至 4s + 4s = 8s 上限,严格低于 Android BroadcastReceiver goAsync() 10s ANR 阈值。
+        private const val AUTO_REFRESH_AGE_MS = 900_000L
         private const val CONNECT_TIMEOUT_MS = 4_000
         private const val READ_TIMEOUT_MS = 4_000
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
         private val WIDGET_FILE_LOCK = Any()
         private val REFRESH_IN_FLIGHT = AtomicBoolean(false)
+        private val refreshPool = Executors.newScheduledThreadPool(2)
+        private var lastAutoAttemptMs = 0L
         private val ISO8601_REGEX = Regex(
             """^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$"""
         )
 
-        // App 离开前台时刷新所有实例。
-        fun refreshAll(context: Context) {
+        // App 写盘通知、离开前台和拉取完成都只重绘，不触发下一轮网络请求。
+        fun refreshAll(context: Context, double: Boolean = false) {
             val mgr = AppWidgetManager.getInstance(context)
-            val cn = ComponentName(context, UsageWidgetProvider::class.java)
-            for (id in mgr.getAppWidgetIds(cn)) renderOne(context, mgr, id)
+            val provider = if (double) UsageDoubleWidgetProvider::class.java else UsageWidgetProvider::class.java
+            val ids = mgr.getAppWidgetIds(ComponentName(context, provider))
+            if (ids.isEmpty()) return
+            val doc = readWidgetDoc(context)
+            for (id in ids) renderOne(context, mgr, id, double, doc)
+        }
+
+        internal fun shouldAutoRefresh(updatedAtMs: Long, nowMs: Long, lastAttemptMs: Long): Boolean =
+            (updatedAtMs <= 0 || nowMs - updatedAtMs > AUTO_REFRESH_AGE_MS) &&
+                (lastAttemptMs <= 0 || nowMs < lastAttemptMs || nowMs - lastAttemptMs > AUTO_REFRESH_AGE_MS)
+
+        internal fun updateFromSystem(
+            receiver: AppWidgetProvider, context: Context, mgr: AppWidgetManager, ids: IntArray, double: Boolean
+        ) {
+            if (ids.isEmpty()) return
+            val doc = readWidgetDoc(context)
+            for (id in ids) renderOne(context, mgr, id, double, doc)
+            val now = System.currentTimeMillis()
+            if (!shouldAutoRefresh(doc?.optLong("updatedAtMs") ?: 0L, now, lastAutoAttemptMs)) return
+            val relay = readRelay(context) ?: return
+            // 两个 provider 的系统广播可能紧邻到达，失败或 Mac 返回旧时间戳时也不重复拉取。
+            lastAutoAttemptMs = now
+            requestRefresh(receiver, context, collectAllWidgetServiceIds(context), relay)
+        }
+
+        internal fun requestRefresh(
+            receiver: AppWidgetProvider, context: Context, requestedIds: List<String>,
+            relay: Pair<String, String>? = readRelay(context)
+        ) {
+            if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) return
+            val pending = receiver.goAsync()
+            val finished = AtomicBoolean(false)
+            fun finish() {
+                if (finished.compareAndSet(false, true)) pending.finish()
+            }
+            try {
+                // readTimeout 是单次读取的期限；慢速分段响应不能无限占用广播。
+                val timeout = refreshPool.schedule({ finish() }, 9, TimeUnit.SECONDS)
+                refreshPool.execute {
+                    try {
+                        refreshAllWidgetsInBackground(context.applicationContext, requestedIds, relay)
+                    } finally {
+                        timeout.cancel(false)
+                        REFRESH_IN_FLIGHT.set(false)
+                        finish()
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                REFRESH_IN_FLIGHT.set(false)
+                finish()
+            }
         }
 
         fun barColor(pct: Int): Int = when {
@@ -99,11 +148,24 @@ class UsageWidgetProvider : AppWidgetProvider() {
             else -> Color.parseColor("#3FB950")
         }
 
-        private val WIN_ROW = intArrayOf(R.id.w_win0, R.id.w_win1, R.id.w_win2)
-        private val WIN_LABEL = intArrayOf(R.id.w_win0_label, R.id.w_win1_label, R.id.w_win2_label)
-        private val WIN_RESET = intArrayOf(R.id.w_win0_reset, R.id.w_win1_reset, R.id.w_win2_reset)
-        private val WIN_PCT = intArrayOf(R.id.w_win0_pct, R.id.w_win1_pct, R.id.w_win2_pct)
-        private val WIN_BAR = intArrayOf(R.id.w_win0_bar, R.id.w_win1_bar, R.id.w_win2_bar)
+        private data class BlockIds(
+            val serviceKey: String,
+            val header: Int,
+            val dot: Int,
+            val title: Int,
+            val updated: Int,
+            val windows: Int,
+            val balance: Int,
+            val status: Int,
+            val note: Int,
+            val balanceValue: Int,
+            val balanceSub: Int,
+            val rows: IntArray,
+            val labels: IntArray,
+            val resets: IntArray,
+            val pcts: IntArray,
+            val bars: IntArray,
+        )
 
         private data class WidgetStyle(
             val dot: Float,
@@ -115,22 +177,72 @@ class UsageWidgetProvider : AppWidgetProvider() {
             val status: Float,
             val note: Float,
             val rootHPad: Int,
-            val rootTopPad: Int,
-            val rootBottomPad: Int,
+            val rootVPad: Int,
             val headerBottom: Int,
             val rowGap: Int,
             val refreshSize: Float,
             val refreshPad: Int,
         )
 
-        private fun widgetStyle(context: Context, id: Int): WidgetStyle {
-            return when (
-                context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
-                    .getString("style_$id", "large")
-            ) {
-                "compact" -> WidgetStyle(9f, 12f, 10.5f, 10.5f, 18f, 10f, 11f, 9f, 12, 8, 8, 4, 4, 22f, 4)
-                "standard" -> WidgetStyle(9.5f, 13f, 11f, 11f, 19f, 10.5f, 11.5f, 9.5f, 13, 9, 9, 5, 5, 23f, 4)
-                else -> WidgetStyle(10f, 13.5f, 11.5f, 11.5f, 19.5f, 11f, 12f, 10f, 14, 10, 10, 6, 6, 24f, 4)
+        private val SINGLE = BlockIds(
+            "svc_", R.id.w_header, R.id.w_dot, R.id.w_title, R.id.w_updated,
+            R.id.w_windows, R.id.w_balance, R.id.w_status, R.id.w_note, R.id.w_bal_value, R.id.w_bal_sub,
+            intArrayOf(R.id.w_win0, R.id.w_win1, R.id.w_win2),
+            intArrayOf(R.id.w_win0_label, R.id.w_win1_label, R.id.w_win2_label),
+            intArrayOf(R.id.w_win0_reset, R.id.w_win1_reset, R.id.w_win2_reset),
+            intArrayOf(R.id.w_win0_pct, R.id.w_win1_pct, R.id.w_win2_pct),
+            intArrayOf(R.id.w_win0_bar, R.id.w_win1_bar, R.id.w_win2_bar),
+        )
+
+        private val TOP = BlockIds(
+            "double_top_",
+            R.id.dw_top_header,
+            R.id.dw_top_dot,
+            R.id.dw_top_title,
+            R.id.dw_top_updated,
+            R.id.dw_top_windows,
+            R.id.dw_top_balance,
+            R.id.dw_top_status,
+            R.id.dw_top_note,
+            R.id.dw_top_bal_value,
+            R.id.dw_top_bal_sub,
+            intArrayOf(R.id.dw_top_win0, R.id.dw_top_win1),
+            intArrayOf(R.id.dw_top_win0_label, R.id.dw_top_win1_label),
+            intArrayOf(R.id.dw_top_win0_reset, R.id.dw_top_win1_reset),
+            intArrayOf(R.id.dw_top_win0_pct, R.id.dw_top_win1_pct),
+            intArrayOf(R.id.dw_top_win0_bar, R.id.dw_top_win1_bar),
+        )
+
+        private val BOTTOM = BlockIds(
+            "double_bottom_",
+            R.id.dw_bottom_header,
+            R.id.dw_bottom_dot,
+            R.id.dw_bottom_title,
+            R.id.dw_bottom_updated,
+            R.id.dw_bottom_windows,
+            R.id.dw_bottom_balance,
+            R.id.dw_bottom_status,
+            R.id.dw_bottom_note,
+            R.id.dw_bottom_bal_value,
+            R.id.dw_bottom_bal_sub,
+            intArrayOf(R.id.dw_bottom_win0, R.id.dw_bottom_win1),
+            intArrayOf(R.id.dw_bottom_win0_label, R.id.dw_bottom_win1_label),
+            intArrayOf(R.id.dw_bottom_win0_reset, R.id.dw_bottom_win1_reset),
+            intArrayOf(R.id.dw_bottom_win0_pct, R.id.dw_bottom_win1_pct),
+            intArrayOf(R.id.dw_bottom_win0_bar, R.id.dw_bottom_win1_bar),
+        )
+
+        private fun widgetStyle(size: String?, double: Boolean): WidgetStyle = if (double) {
+            when (size) {
+                "compact" -> WidgetStyle(8.5f, 12f, 10.5f, 10.5f, 17f, 9.5f, 10.5f, 9f, 12, 8, 2, 3, 22f, 4)
+                "standard" -> WidgetStyle(9f, 12.5f, 11f, 11f, 18f, 10f, 11f, 9.5f, 13, 9, 3, 3, 23f, 4)
+                else -> WidgetStyle(9.5f, 13f, 11.5f, 11.5f, 19f, 10.5f, 11.5f, 10f, 14, 10, 3, 4, 24f, 4)
+            }
+        } else {
+            when (size) {
+                "compact" -> WidgetStyle(9f, 12f, 10.5f, 10.5f, 18f, 10f, 11f, 9f, 12, 8, 4, 4, 22f, 4)
+                "standard" -> WidgetStyle(9.5f, 13f, 11f, 11f, 19f, 10.5f, 11.5f, 9.5f, 13, 9, 5, 5, 23f, 4)
+                else -> WidgetStyle(10f, 13.5f, 11.5f, 11.5f, 19.5f, 11f, 12f, 10f, 14, 10, 6, 6, 24f, 4)
             }
         }
 
@@ -141,35 +253,36 @@ class UsageWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(viewId, TypedValue.COMPLEX_UNIT_SP, size)
         }
 
-        private fun applyWidgetStyle(context: Context, views: RemoteViews, style: WidgetStyle) {
-            setSp(views, R.id.w_dot, style.dot)
-            setSp(views, R.id.w_title, style.title)
-            setSp(views, R.id.w_note, style.note)
-            for (i in 0 until 3) {
-                setSp(views, WIN_LABEL[i], style.label)
-                setSp(views, WIN_PCT[i], style.pct)
+        private fun applyWidgetStyle(
+            context: Context, views: RemoteViews, style: WidgetStyle, root: Int,
+            refresh: Int, hit: Int, blocks: List<BlockIds>
+        ) {
+            val h = dp(context, style.rootHPad)
+            val v = dp(context, style.rootVPad)
+            views.setViewPadding(root, h, v, h, v)
+            for (ids in blocks) {
+                setSp(views, ids.dot, style.dot)
+                setSp(views, ids.title, style.title)
+                setSp(views, ids.note, style.note)
+                setSp(views, ids.balanceValue, style.balance)
+                setSp(views, ids.balanceSub, style.balanceSub)
+                setSp(views, ids.status, style.status)
+                views.setViewPadding(ids.header, 0, 0, 0, dp(context, style.headerBottom))
+                for (i in ids.rows.indices) {
+                    setSp(views, ids.labels[i], style.label)
+                    setSp(views, ids.pcts[i], style.pct)
+                    if (i > 0) {
+                        views.setViewPadding(ids.rows[i], 0, dp(context, style.rowGap), 0, 0)
+                    }
+                }
             }
-            setSp(views, R.id.w_bal_value, style.balance)
-            setSp(views, R.id.w_bal_sub, style.balanceSub)
-            setSp(views, R.id.w_status, style.status)
-
-            views.setViewPadding(
-                R.id.w_root,
-                dp(context, style.rootHPad),
-                dp(context, style.rootTopPad),
-                dp(context, style.rootHPad),
-                dp(context, style.rootBottomPad)
-            )
-            views.setViewPadding(R.id.w_header, 0, 0, 0, dp(context, style.headerBottom))
-            views.setViewPadding(R.id.w_win1, 0, dp(context, style.rowGap), 0, 0)
-            views.setViewPadding(R.id.w_win2, 0, dp(context, style.rowGap), 0, 0)
             val refreshPad = dp(context, style.refreshPad)
-            views.setViewPadding(R.id.w_refresh, refreshPad, refreshPad, refreshPad, refreshPad)
+            views.setViewPadding(refresh, refreshPad, refreshPad, refreshPad, refreshPad)
             if (Build.VERSION.SDK_INT >= 31) {
-                views.setViewLayoutWidth(R.id.w_refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutHeight(R.id.w_refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutWidth(R.id.w_refresh_hit, style.refreshSize + 10f, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutHeight(R.id.w_refresh_hit, style.refreshSize + 2f, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutWidth(hit, style.refreshSize + 10f, TypedValue.COMPLEX_UNIT_DIP)
+                views.setViewLayoutHeight(hit, style.refreshSize + 2f, TypedValue.COMPLEX_UNIT_DIP)
             }
         }
 
@@ -201,72 +314,84 @@ class UsageWidgetProvider : AppWidgetProvider() {
             return norm == "5 小时" || norm == "5小时" || norm == "5h" || norm == "5时"
         }
 
-        fun renderOne(context: Context, mgr: AppWidgetManager, id: Int) {
-            val views = RemoteViews(context.packageName, R.layout.usage_widget)
-            applyWidgetStyle(context, views, widgetStyle(context, id))
+        fun renderOne(
+            context: Context, mgr: AppWidgetManager, id: Int, double: Boolean = false,
+            doc: JSONObject? = readWidgetDoc(context)
+        ) {
+            val prefs = context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
+            val root = if (double) R.id.dw_root else R.id.w_root
+            val icon = if (double) R.id.dw_refresh else R.id.w_refresh
+            val hit = if (double) R.id.dw_refresh_hit else R.id.w_refresh_hit
+            val blocks = if (double) listOf(TOP, BOTTOM) else listOf(SINGLE)
+            val views = RemoteViews(context.packageName, if (double) R.layout.usage_double_widget else R.layout.usage_widget)
+            val size = prefs.getString(if (double) "double_style_$id" else "style_$id", "large")
+            applyWidgetStyle(context, views, widgetStyle(size, double), root, icon, hit, blocks)
+
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            val refresh = Intent(context, UsageWidgetProvider::class.java)
-                .setAction(ACTION_REFRESH)
+            val refresh = Intent(context, if (double) UsageDoubleWidgetProvider::class.java else UsageWidgetProvider::class.java)
+                .setAction(if (double) UsageDoubleWidgetProvider.ACTION_REFRESH else ACTION_REFRESH)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-            val refreshPending = PendingIntent.getBroadcast(context, 100_000 + id, refresh, flags)
-            views.setOnClickPendingIntent(R.id.w_refresh, refreshPending)
-            views.setOnClickPendingIntent(R.id.w_refresh_hit, refreshPending)
-            val cfg = Intent(context, WidgetConfigActivity::class.java)
+            val refreshPending = PendingIntent.getBroadcast(context, (if (double) 220_000 else 100_000) + id, refresh, flags)
+            views.setOnClickPendingIntent(icon, refreshPending)
+            views.setOnClickPendingIntent(hit, refreshPending)
+            val cfg = Intent(context, if (double) DoubleWidgetConfigActivity::class.java else WidgetConfigActivity::class.java)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                .setAction("cfg_$id")
+                .setAction(if (double) "double_cfg_$id" else "cfg_$id")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            views.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(context, id, cfg, flags))
+            views.setOnClickPendingIntent(root, PendingIntent.getActivity(context, if (double) 240_000 + id else id, cfg, flags))
 
-            val serviceId = context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
-                .getString("svc_$id", null)
-            val svc = findService(context, serviceId)
+            val updated = updatedText(doc)
+            for (ids in blocks) {
+                val serviceId = prefs.getString(ids.serviceKey + id, null)
+                populateServiceBlock(views, ids, serviceId, findService(doc, serviceId), updated)
+            }
+            mgr.updateAppWidget(id, views)
+        }
 
-            views.setTextColor(R.id.w_updated, Color.parseColor("#9A9AA2"))
+        private fun populateServiceBlock(
+            views: RemoteViews, ids: BlockIds, serviceId: String?, svc: JSONObject?, updated: String
+        ) {
+            views.setTextColor(ids.updated, Color.parseColor("#9A9AA2"))
             if (svc == null) {
-                showStatus(views, if (serviceId == null) "点击选择渠道" else "点击重新选择渠道", "#8E8E93")
-                views.setTextViewText(R.id.w_title, "用量")
-                views.setTextColor(R.id.w_dot, Color.GRAY)
-                views.setTextViewText(R.id.w_updated, "")
-                mgr.updateAppWidget(id, views)
+                showStatus(views, ids, if (serviceId == null) "点击选择渠道" else "点击重新选择渠道")
+                views.setTextViewText(ids.title, if (ids === SINGLE) "用量" else displayTitle(serviceId, "用量"))
+                views.setTextColor(ids.dot, if (ids === SINGLE) Color.GRAY else Color.parseColor("#8E8E93"))
+                views.setTextViewText(ids.updated, "")
                 return
             }
-
+            val kind = svc.optString("kind", "")
             val titlePrefix = if (svc.optBoolean("isCurrentAccount", false)) "当前 · " else ""
-            views.setTextViewText(
-                R.id.w_title,
-                titlePrefix + displayTitle(optionalString(svc, "id"), stringOr(svc, "title", "用量"))
-            )
-            views.setTextColor(R.id.w_dot, parseColorOrGray(stringOr(svc, "accent", "#8E8E93")))
-            views.setTextViewText(R.id.w_updated, updatedText(context))
-
-            when (svc.optString("kind", "")) {
-                "loading" -> showStatus(views, "加载中…", "#8E8E93")
-                "error" -> showStatus(views, stringOr(svc, "message", "出错了"), "#F85149")
+            views.setTextViewText(ids.title, titlePrefix + displayTitle(serviceId, stringOr(svc, "title", "用量")))
+            views.setTextColor(ids.dot, parseColorOrGray(stringOr(svc, "accent", "#8E8E93")))
+            views.setTextViewText(ids.updated, if (kind == "ok" || ids === SINGLE) updated else "")
+            when (kind) {
+                "loading" -> showStatus(views, ids, "加载中…")
+                "error" -> showStatus(views, ids, stringOr(svc, "message", "出错了"))
                 "ok" -> {
-                    renderServiceNote(views, R.id.w_note, svc)
+                    renderServiceNote(views, ids.note, svc)
                     val balance = svc.optJSONObject("balance")
                     val summary = apiSummary(svc.optJSONObject("apiInfo"))
                     if (summary != null) {
-                        views.setViewVisibility(R.id.w_windows, View.GONE)
-                        views.setViewVisibility(R.id.w_status, View.GONE)
-                        views.setViewVisibility(R.id.w_balance, View.VISIBLE)
-                        views.setTextViewText(R.id.w_bal_value, summary.first)
-                        views.setTextViewText(R.id.w_bal_sub, summary.second)
+                        views.setViewVisibility(ids.windows, View.GONE)
+                        views.setViewVisibility(ids.status, View.GONE)
+                        views.setViewVisibility(ids.balance, View.VISIBLE)
+                        views.setTextViewText(ids.balanceValue, summary.first)
+                        views.setTextViewText(ids.balanceSub, summary.second)
                         val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
                         if (quota) {
-                            setSp(views, R.id.w_bal_value, 12f)
-                            setSp(views, R.id.w_bal_sub, 12f)
+                            val size = if (ids === SINGLE) 12f else 11.5f
+                            setSp(views, ids.balanceValue, size)
+                            setSp(views, ids.balanceSub, size)
                         }
                     } else if (balance != null) {
-                        renderBalance(views, balance)
+                        renderBalance(views, ids, balance)
                     } else {
-                        renderWindows(views, svc.optJSONArray("windows"))
+                        renderWindows(views, ids, svc.optJSONArray("windows"))
                     }
                 }
-                else -> showStatus(views, "无数据", "#8E8E93")
+                else -> showStatus(views, ids, "无数据")
             }
-            applyServiceHealth(views, svc, R.id.w_dot, R.id.w_updated, R.id.w_status)
-            mgr.updateAppWidget(id, views)
+            applyServiceHealth(views, svc, ids.dot, ids.updated, ids.status)
         }
 
         fun applyServiceHealth(views: RemoteViews, svc: JSONObject, dot: Int, updated: Int, status: Int) {
@@ -372,94 +497,79 @@ class UsageWidgetProvider : AppWidgetProvider() {
             views.setTextColor(id, Color.parseColor(if (svc.optBoolean("stale")) "#E3A018" else "#AEAEB2"))
         }
 
-        fun findService(context: Context, serviceId: String?): JSONObject? {
+        private fun findService(doc: JSONObject?, serviceId: String?): JSONObject? {
             if (serviceId == null) return null
-            return try {
-                val doc = readWidgetDoc(context) ?: return null
-                val arr = doc.optJSONArray("services") ?: return null
-                (0 until arr.length()).asSequence()
-                    .mapNotNull { arr.optJSONObject(it) }
-                    .firstOrNull { optionalString(it, "id") == serviceId }
-            } catch (_: Exception) {
-                null
-            }
+            val arr = doc?.optJSONArray("services") ?: return null
+            return (0 until arr.length()).asSequence()
+                .mapNotNull { arr.optJSONObject(it) }
+                .firstOrNull { optionalString(it, "id") == serviceId }
         }
 
-        fun updatedText(context: Context): String {
-            return try {
-                val doc = readWidgetDoc(context) ?: return ""
-                val ms = doc.optLong("updatedAtMs", 0L)
-                if (ms > 0L) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms)) else ""
-            } catch (_: Exception) {
-                ""
-            }
+        private fun updatedText(doc: JSONObject?): String {
+            val ms = doc?.optLong("updatedAtMs", 0L) ?: 0L
+            return if (ms > 0L) SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms)) else ""
         }
 
         private fun parseColorOrGray(hex: String): Int =
             try { Color.parseColor(hex) } catch (_: Exception) { Color.GRAY }
 
-        private fun showStatus(views: RemoteViews, text: String, color: String) {
-            views.setViewVisibility(R.id.w_note, View.GONE)
-            views.setViewVisibility(R.id.w_windows, View.GONE)
-            views.setViewVisibility(R.id.w_balance, View.GONE)
-            views.setViewVisibility(R.id.w_status, View.VISIBLE)
-            views.setTextViewText(R.id.w_status, text)
-            views.setTextColor(R.id.w_status, parseColorOrGray(color))
+        private fun showStatus(views: RemoteViews, ids: BlockIds, text: String) {
+            views.setViewVisibility(ids.note, View.GONE)
+            views.setViewVisibility(ids.windows, View.GONE)
+            views.setViewVisibility(ids.balance, View.GONE)
+            views.setViewVisibility(ids.status, View.VISIBLE)
+            views.setTextViewText(ids.status, text)
+            views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
         }
 
-        private fun renderWindows(views: RemoteViews, wins: JSONArray?) {
-            views.setViewVisibility(R.id.w_status, View.GONE)
-            views.setViewVisibility(R.id.w_balance, View.GONE)
-            views.setViewVisibility(R.id.w_windows, View.VISIBLE)
-            val n = wins?.length() ?: 0
-            if (n == 0) {
-                showStatus(views, "无可展示窗口", "#8E8E93")
-                return
-            }
+        private fun renderWindows(views: RemoteViews, ids: BlockIds, wins: JSONArray?) {
+            views.setViewVisibility(ids.status, View.GONE)
+            views.setViewVisibility(ids.balance, View.GONE)
+            views.setViewVisibility(ids.windows, View.VISIBLE)
             var rendered = 0
-            for (i in 0 until 3) {
-                val w = if (i < n) wins?.optJSONObject(i) else null
+            for (i in ids.rows.indices) {
+                val w = wins?.optJSONObject(i)
                 if (w != null) {
                     val label = stringOr(w, "label", "")
                     val rawPct = safeDouble(w, "pct", 0.0)
                     val pct = Math.round(rawPct).toInt().coerceIn(0, 100)
                     val resetAtMs = w.optLong("resetAtMs", 0L)
                     val unstarted = isUnstartedFiveHour(label, rawPct, resetAtMs)
-                    views.setViewVisibility(WIN_ROW[i], View.VISIBLE)
-                    views.setTextViewText(WIN_LABEL[i], label)
-                    views.setTextViewText(WIN_RESET[i], if (unstarted) "" else countdown(resetAtMs))
-                    views.setTextViewText(WIN_PCT[i], if (unstarted) "未启" else "$pct%")
+                    views.setViewVisibility(ids.rows[i], View.VISIBLE)
+                    views.setTextViewText(ids.labels[i], label)
+                    views.setTextViewText(ids.resets[i], if (unstarted) "" else countdown(resetAtMs))
+                    views.setTextViewText(ids.pcts[i], if (unstarted) "未启" else "$pct%")
                     val tint = if (unstarted) Color.parseColor("#8E8E93") else barColor(pct)
-                    views.setTextColor(WIN_PCT[i], tint)
-                    views.setProgressBar(WIN_BAR[i], 100, pct, false)
+                    views.setTextColor(ids.pcts[i], tint)
+                    views.setProgressBar(ids.bars[i], 100, pct, false)
                     if (Build.VERSION.SDK_INT >= 31) {
-                        views.setColorStateList(WIN_BAR[i], "setProgressTintList", ColorStateList.valueOf(tint))
+                        views.setColorStateList(ids.bars[i], "setProgressTintList", ColorStateList.valueOf(tint))
                     }
                     rendered++
                 } else {
-                    views.setViewVisibility(WIN_ROW[i], View.GONE)
+                    views.setViewVisibility(ids.rows[i], View.GONE)
                 }
             }
             if (rendered == 0) {
-                showStatus(views, "无可展示窗口", "#8E8E93")
+                showStatus(views, ids, "无可展示窗口")
             }
         }
 
-        private fun renderBalance(views: RemoteViews, b: JSONObject) {
-            views.setViewVisibility(R.id.w_status, View.GONE)
-            views.setViewVisibility(R.id.w_windows, View.GONE)
-            views.setViewVisibility(R.id.w_balance, View.VISIBLE)
+        private fun renderBalance(views: RemoteViews, ids: BlockIds, b: JSONObject) {
+            views.setViewVisibility(ids.status, View.GONE)
+            views.setViewVisibility(ids.windows, View.GONE)
+            views.setViewVisibility(ids.balance, View.VISIBLE)
             val cur = stringOr(b, "currency", "$")
             val bal = safeDouble(b, "balance", 0.0)
             val used = safeDouble(b, "used", 0.0)
-            views.setTextViewText(R.id.w_bal_value, "余额 $cur%.2f".format(Locale.US, bal))
+            views.setTextViewText(ids.balanceValue, "余额 $cur%.2f".format(Locale.US, bal))
             val req = if (b.has("requestCount") && !b.isNull("requestCount")) b.optLong("requestCount", -1L).takeIf { it >= 0L } else null
             val sub = if (req != null) {
                 "消耗 $cur%.2f · %,d 次".format(Locale.US, used, req)
             } else {
                 "消耗 $cur%.2f".format(Locale.US, used)
             }
-            views.setTextViewText(R.id.w_bal_sub, sub)
+            views.setTextViewText(ids.balanceSub, sub)
         }
 
         internal fun collectAllWidgetServiceIds(context: Context): List<String> {
@@ -480,42 +590,68 @@ class UsageWidgetProvider : AppWidgetProvider() {
 
         // 单次刷新核心入口:仅发起 1 次 GET /usage 批量更新全部服务并重绘单/双小组件。
         // 失败时仅对既有 "ok" 缓存标 stale=true,不覆写摧毁旧数据,不污染全局 updatedAtMs。
-        internal fun refreshAllWidgetsInBackground(context: Context, requestedServiceIds: List<String>) {
-            if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) {
-                return
-            }
+        private fun refreshAllWidgetsInBackground(
+            context: Context, requestedServiceIds: List<String>, relay: Pair<String, String>?
+        ) {
             try {
-                try {
-                    val fetched = fetchRelayBatch(context)
-                    if (fetched != null) {
-                        writeWidgetDocAtomic(context, fetched)
-                    } else {
-                        markFailurePreservingOkCache(context, requestedServiceIds, "请先配置手机中转")
-                    }
-                } catch (e: Exception) {
-                    markFailurePreservingOkCache(context, requestedServiceIds, e.message ?: "刷新失败")
-                }
-                refreshAll(context)
-                UsageDoubleWidgetProvider.refreshAll(context)
-            } finally {
-                REFRESH_IN_FLIGHT.set(false)
+                if (relay == null) throw IllegalStateException("请先配置手机中转")
+                val payload = fetchRelayBatch(relay)
+                if (readRelay(context) != relay) return
+                saveRelaySnapshot(context.dataDir, payload, readWidgetDoc(context))
+            } catch (e: Exception) {
+                if (readRelay(context) != relay) return
+                val message = (e as? IllegalStateException)?.message ?: "刷新失败"
+                markFailurePreservingOkCache(context, requestedServiceIds, message)
             }
+            refreshAll(context)
+            UsageDoubleWidgetProvider.refreshAll(context)
         }
 
-        // 发起单次 GET /usage 批量拉取全部服务与精简 routing,返回完整待落盘的 widget.json 对象。
-        // 未启用中转时返回 null;网络/鉴权/格式错误抛异常交由上层保缓存降级处理。
-        private fun fetchRelayBatch(context: Context): JSONObject? {
-            val config = try {
-                readJson(File(context.dataDir, "usage-bar/config.json"))
-            } catch (_: Exception) {
-                return null
-            }
-            val relay = config.optJSONObject("relay") ?: return null
-            if (!relay.optBoolean("enabled", false)) return null
-            val url = stringOr(relay, "url", "").trimEnd('/')
-            val secret = stringOr(relay, "secret", "")
-            if (url.isEmpty() || secret.isEmpty()) return null
+        private fun readRelay(context: Context): Pair<String, String>? = try {
+            val config = readJson(File(context.dataDir, "usage-bar/config.json"))
+            relayCredentials(config.optJSONObject("relay"))
+        } catch (_: Exception) {
+            null
+        }
 
+        internal fun relayCredentials(relay: JSONObject?): Pair<String, String>? {
+            if (relay == null || relay.opt("enabled") != true) return null
+            val url = (relay.opt("url") as? String)?.trim()?.trimEnd('/') ?: return null
+            val secret = (relay.opt("secret") as? String)?.trim() ?: return null
+            if (secret.isBlank() || secret.length > 512 || secret.any { it.isISOControl() }) return null
+            val uri = try { URI(url) } catch (_: Exception) { return null }
+            val host = uri.host ?: return null
+            if (uri.userInfo != null || uri.query != null || uri.fragment != null ||
+                uri.path.isNotEmpty() || uri.port > 65535) return null
+            if (!uri.scheme.equals("https", true) &&
+                !(uri.scheme.equals("http", true) && localRelayHost(host))) return null
+            return url to secret
+        }
+
+        private fun localRelayHost(host: String): Boolean {
+            if (host.equals("localhost", true)) return true
+            // URI 已校验 IPv6 语法。只解析字面量，不能用 DNS 结果把公网域名放行。
+            val address = if (':' in host && '%' !in host) {
+                InetAddress.getByName(host.trim('[', ']')).takeIf { it.address.size == 16 } ?: return false
+            } else {
+                val parts = host.split('.')
+                if (parts.size != 4) return false
+                val bytes = ByteArray(4)
+                for ((i, part) in parts.withIndex()) {
+                    val n = part.toIntOrNull() ?: return false
+                    if (n !in 0..255 || n.toString() != part) return false
+                    bytes[i] = n.toByte()
+                }
+                InetAddress.getByAddress(bytes)
+            }
+            if (address.isLoopbackAddress || address.isLinkLocalAddress) return true
+            val bytes = address.address
+            if (bytes.size == 16) return (bytes[0].toInt() and 0xfe) == 0xfc
+            return address.isSiteLocalAddress || (bytes[0].toInt() == 100 && bytes[1].toInt() in 64..127)
+        }
+
+        private fun fetchRelayBatch(relay: Pair<String, String>): JSONObject {
+            val (url, secret) = relay
             val (payload, status) = httpGet(
                 "$url/usage",
                 mapOf("Authorization" to "Bearer $secret", "Accept" to "application/json")
@@ -523,7 +659,17 @@ class UsageWidgetProvider : AppWidgetProvider() {
             if (status == 401) throw IllegalStateException("中转密钥无效,请重新扫码")
             if (status in 300..399) throw IllegalStateException("中转地址发生重定向 (HTTP $status)")
             if (status !in 200..299) throw IllegalStateException("中转返回 HTTP $status")
+            return payload
+        }
 
+        internal fun saveRelaySnapshot(dir: File, payload: JSONObject, previous: JSONObject?) {
+            val doc = widgetSnapshot(payload, previous)
+            // 主 App 冷启需要完整 RelayPayload；精简后的 services 和 routing 仅供小组件使用。
+            writeJsonAtomic(File(dir, "usage-dashboard/relay-payload.json"), payload)
+            writeJsonAtomic(File(dir, "widget.json"), doc)
+        }
+
+        internal fun widgetSnapshot(payload: JSONObject, previous: JSONObject? = null): JSONObject {
             val rawServices = payload.optJSONArray("services")
                 ?: throw IllegalStateException("中转数据格式异常")
             val outServices = JSONArray()
@@ -533,7 +679,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 val serviceId = optionalString(cfg, "id") ?: continue
                 val statusObj = item.optJSONObject("status") ?: continue
                 try {
-                    val converted = relaySnapshotService(context, serviceId, cfg, statusObj)
+                    val converted = relaySnapshotService(previous, serviceId, cfg, statusObj)
                         .put("isCurrentAccount", item.optBoolean("isCurrentAccount", false))
                     outServices.put(converted)
                 } catch (_: Exception) {
@@ -577,10 +723,18 @@ class UsageWidgetProvider : AppWidgetProvider() {
             requestedServiceIds: List<String>,
             errorMessage: String
         ) {
-            val doc = widgetDoc(context)
+            val doc = readWidgetDoc(context) ?: JSONObject()
+            markFailedServices(doc, requestedServiceIds, errorMessage)
+            try {
+                writeJsonAtomic(File(context.dataDir, "widget.json"), doc)
+            } catch (_: IOException) {
+                // 旧文件保持可用，不在广播线程上重试。
+            }
+        }
+
+        internal fun markFailedServices(doc: JSONObject, requestedServiceIds: List<String>, errorMessage: String) {
             val existingServices = doc.optJSONArray("services") ?: JSONArray()
             val out = JSONArray()
-            val existingOkIds = HashSet<String>()
             val seenIds = HashSet<String>()
 
             for (i in 0 until existingServices.length()) {
@@ -589,37 +743,30 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 seenIds.add(sid)
                 if (svc.optString("kind", "") == "ok") {
                     svc.put("stale", true)
-                    existingOkIds.add(sid)
                     out.put(svc)
                 } else if (sid in requestedServiceIds) {
-                    out.put(errorService(context, sid, errorMessage))
+                    out.put(errorService(doc, sid, errorMessage))
                 } else {
                     out.put(svc)
                 }
             }
 
             for (sid in requestedServiceIds) {
-                if (sid !in seenIds && sid !in existingOkIds) {
-                    out.put(errorService(context, sid, errorMessage))
-                    seenIds.add(sid)
+                if (seenIds.add(sid)) {
+                    out.put(errorService(doc, sid, errorMessage))
                 }
             }
 
             doc.put("services", out)
-            try {
-                writeWidgetDocAtomic(context, doc)
-            } catch (_: Exception) {
-                // 保持静默降级,避免广播线程抛未捕获异常。
-            }
         }
 
         private fun relaySnapshotService(
-            context: Context,
+            previous: JSONObject?,
             serviceId: String,
             cfg: JSONObject,
             status: JSONObject
         ): JSONObject {
-            val fallbackBase = serviceBase(context, serviceId)
+            val fallbackBase = serviceBase(previous, serviceId)
             val baseTitle = stringOr(cfg, "title", stringOr(fallbackBase, "title", "用量"))
             val base = fallbackBase
                 .put("title", displayTitle(serviceId, baseTitle))
@@ -679,36 +826,34 @@ class UsageWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun widgetDoc(context: Context): JSONObject {
-            return readWidgetDoc(context) ?: JSONObject().put("services", JSONArray())
-        }
-
-        private fun writeWidgetDocAtomic(context: Context, doc: JSONObject) {
+        private fun writeJsonAtomic(target: File, doc: JSONObject) {
             synchronized(WIDGET_FILE_LOCK) {
-                val dir = context.dataDir
-                if (!dir.exists()) dir.mkdirs()
-                val target = File(dir, "widget.json")
-                val tmp = File(dir, ".widget.json.tmp.${Thread.currentThread().id}.${System.nanoTime()}")
+                val dir = requireNotNull(target.parentFile)
+                if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("缓存目录创建失败")
+                val tmp = File.createTempFile(".${target.name}.", ".tmp", dir)
                 try {
-                    tmp.writeText(doc.toString(), Charsets.UTF_8)
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
+                    if (!tmp.setReadable(false, false) || !tmp.setReadable(true, true) ||
+                        !tmp.setWritable(false, false) || !tmp.setWritable(true, true)) throw IOException("缓存权限设置失败")
+                    tmp.outputStream().use {
+                        it.write(doc.toString().toByteArray(Charsets.UTF_8))
+                        it.fd.sync()
                     }
-                } catch (e: Exception) {
-                    try { tmp.delete() } catch (_: Exception) {}
-                    throw e
+                    if (!tmp.renameTo(target)) throw IOException("缓存替换失败")
+                } finally {
+                    tmp.delete()
                 }
             }
         }
 
-        private fun serviceBase(context: Context, serviceId: String): JSONObject {
-            val existing = findService(context, serviceId)
+        private fun serviceBase(doc: JSONObject?, serviceId: String): JSONObject {
+            val existing = findService(doc, serviceId)
             val title = existing?.let { optionalString(it, "title") } ?: when (serviceId) {
                 "claude" -> "Claude"
                 "codex" -> "Codex"
                 "phanrouter" -> "PhanRouter"
                 "phanthy-code" -> "Phanthy Code"
+                "yicloud" -> "易云 TokenFactory"
+                "yichuan" -> "Yichuan"
                 "deepseek" -> "DeepSeek"
                 "openrouter" -> "OpenRouter"
                 "antigravity-gemini" -> "Gemini"
@@ -719,6 +864,9 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 "claude" -> "#D97757"
                 "codex" -> "#10A37F"
                 "phanrouter" -> "#9B8CFF"
+                "phanthy-code" -> "#7C5CFC"
+                "yicloud" -> "#8B5CF6"
+                "yichuan" -> "#0EA5E9"
                 "deepseek" -> "#6CA0FF"
                 "openrouter" -> "#B388FF"
                 "antigravity-gemini" -> "#669DF6"
@@ -731,8 +879,8 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 .put("accent", accent)
         }
 
-        fun errorService(context: Context, serviceId: String, message: String): JSONObject {
-            return serviceBase(context, serviceId)
+        private fun errorService(doc: JSONObject, serviceId: String, message: String): JSONObject {
+            return serviceBase(doc, serviceId)
                 .put("kind", "error")
                 .put("message", message)
         }
@@ -754,8 +902,10 @@ class UsageWidgetProvider : AppWidgetProvider() {
                 setRequestProperty("Accept-Encoding", "identity")
                 for ((k, v) in headers) setRequestProperty(k, v)
             }
-            val status = conn.responseCode
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos((CONNECT_TIMEOUT_MS + READ_TIMEOUT_MS).toLong())
+            val status: Int
             val body = try {
+                status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
                 stream?.use { input ->
                     val out = ByteArrayOutputStream()
@@ -763,6 +913,7 @@ class UsageWidgetProvider : AppWidgetProvider() {
                     var total = 0
                     while (true) {
                         val n = input.read(buf)
+                        if (System.nanoTime() >= deadline) throw IOException("中转请求超时")
                         if (n <= 0) break
                         total += n
                         if (total > MAX_RESPONSE_BYTES) {
@@ -865,20 +1016,13 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
                         prefs.getString("double_bottom_$id", null),
                     ).distinct()
                 }
-                val pending = goAsync()
-                Thread {
-                    try {
-                        UsageWidgetProvider.refreshAllWidgetsInBackground(context, requestedIds)
-                    } finally {
-                        pending.finish()
-                    }
-                }.start()
+                UsageWidgetProvider.requestRefresh(this, context, requestedIds)
             }
         }
     }
 
     override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
-        for (id in ids) renderOne(context, mgr, id)
+        UsageWidgetProvider.updateFromSystem(this, context, mgr, ids, double = true)
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -892,289 +1036,11 @@ class UsageDoubleWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private const val ACTION_REFRESH = "app.usagedashboard.WIDGET_DOUBLE_REFRESH"
+        internal const val ACTION_REFRESH = "app.usagedashboard.WIDGET_DOUBLE_REFRESH"
 
-        private data class BlockIds(
-            val root: Int,
-            val header: Int,
-            val dot: Int,
-            val title: Int,
-            val updated: Int,
-            val windows: Int,
-            val balance: Int,
-            val status: Int,
-            val note: Int,
-            val balanceValue: Int,
-            val balanceSub: Int,
-            val rows: IntArray,
-            val labels: IntArray,
-            val resets: IntArray,
-            val pcts: IntArray,
-            val bars: IntArray,
-        )
+        fun refreshAll(context: Context) = UsageWidgetProvider.refreshAll(context, double = true)
 
-        private data class DoubleWidgetStyle(
-            val dot: Float,
-            val title: Float,
-            val label: Float,
-            val pct: Float,
-            val balance: Float,
-            val balanceSub: Float,
-            val status: Float,
-            val note: Float,
-            val rootHPad: Int,
-            val rootVPad: Int,
-            val headerBottom: Int,
-            val rowGap: Int,
-            val refreshSize: Float,
-            val refreshPad: Int,
-        )
-
-        private val TOP = BlockIds(
-            R.id.dw_top_block,
-            R.id.dw_top_header,
-            R.id.dw_top_dot,
-            R.id.dw_top_title,
-            R.id.dw_top_updated,
-            R.id.dw_top_windows,
-            R.id.dw_top_balance,
-            R.id.dw_top_status,
-            R.id.dw_top_note,
-            R.id.dw_top_bal_value,
-            R.id.dw_top_bal_sub,
-            intArrayOf(R.id.dw_top_win0, R.id.dw_top_win1),
-            intArrayOf(R.id.dw_top_win0_label, R.id.dw_top_win1_label),
-            intArrayOf(R.id.dw_top_win0_reset, R.id.dw_top_win1_reset),
-            intArrayOf(R.id.dw_top_win0_pct, R.id.dw_top_win1_pct),
-            intArrayOf(R.id.dw_top_win0_bar, R.id.dw_top_win1_bar),
-        )
-
-        private val BOTTOM = BlockIds(
-            R.id.dw_bottom_block,
-            R.id.dw_bottom_header,
-            R.id.dw_bottom_dot,
-            R.id.dw_bottom_title,
-            R.id.dw_bottom_updated,
-            R.id.dw_bottom_windows,
-            R.id.dw_bottom_balance,
-            R.id.dw_bottom_status,
-            R.id.dw_bottom_note,
-            R.id.dw_bottom_bal_value,
-            R.id.dw_bottom_bal_sub,
-            intArrayOf(R.id.dw_bottom_win0, R.id.dw_bottom_win1),
-            intArrayOf(R.id.dw_bottom_win0_label, R.id.dw_bottom_win1_label),
-            intArrayOf(R.id.dw_bottom_win0_reset, R.id.dw_bottom_win1_reset),
-            intArrayOf(R.id.dw_bottom_win0_pct, R.id.dw_bottom_win1_pct),
-            intArrayOf(R.id.dw_bottom_win0_bar, R.id.dw_bottom_win1_bar),
-        )
-
-        fun refreshAll(context: Context) {
-            val mgr = AppWidgetManager.getInstance(context)
-            val cn = ComponentName(context, UsageDoubleWidgetProvider::class.java)
-            for (id in mgr.getAppWidgetIds(cn)) renderOne(context, mgr, id)
-        }
-
-        private fun widgetStyle(context: Context, id: Int): DoubleWidgetStyle {
-            return when (
-                context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
-                    .getString("double_style_$id", "large")
-            ) {
-                "compact" -> DoubleWidgetStyle(8.5f, 12f, 10.5f, 10.5f, 17f, 9.5f, 10.5f, 9f, 12, 8, 2, 3, 22f, 4)
-                "standard" -> DoubleWidgetStyle(9f, 12.5f, 11f, 11f, 18f, 10f, 11f, 9.5f, 13, 9, 3, 3, 23f, 4)
-                else -> DoubleWidgetStyle(9.5f, 13f, 11.5f, 11.5f, 19f, 10.5f, 11.5f, 10f, 14, 10, 3, 4, 24f, 4)
-            }
-        }
-
-        private fun applyWidgetStyle(context: Context, views: RemoteViews, style: DoubleWidgetStyle) {
-            views.setViewPadding(
-                R.id.dw_root,
-                UsageWidgetProvider.dp(context, style.rootHPad),
-                UsageWidgetProvider.dp(context, style.rootVPad),
-                UsageWidgetProvider.dp(context, style.rootHPad),
-                UsageWidgetProvider.dp(context, style.rootVPad)
-            )
-            for (ids in listOf(TOP, BOTTOM)) {
-                UsageWidgetProvider.setSp(views, ids.dot, style.dot)
-                UsageWidgetProvider.setSp(views, ids.title, style.title)
-                UsageWidgetProvider.setSp(views, ids.note, style.note)
-                UsageWidgetProvider.setSp(views, ids.balanceValue, style.balance)
-                UsageWidgetProvider.setSp(views, ids.balanceSub, style.balanceSub)
-                UsageWidgetProvider.setSp(views, ids.status, style.status)
-                views.setViewPadding(ids.header, 0, 0, 0, UsageWidgetProvider.dp(context, style.headerBottom))
-                for (i in 0 until 2) {
-                    UsageWidgetProvider.setSp(views, ids.labels[i], style.label)
-                    UsageWidgetProvider.setSp(views, ids.pcts[i], style.pct)
-                    if (i > 0) {
-                        views.setViewPadding(ids.rows[i], 0, UsageWidgetProvider.dp(context, style.rowGap), 0, 0)
-                    }
-                }
-            }
-            val refreshPad = UsageWidgetProvider.dp(context, style.refreshPad)
-            views.setViewPadding(R.id.dw_refresh, refreshPad, refreshPad, refreshPad, refreshPad)
-            if (Build.VERSION.SDK_INT >= 31) {
-                views.setViewLayoutWidth(R.id.dw_refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutHeight(R.id.dw_refresh, style.refreshSize, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutWidth(R.id.dw_refresh_hit, style.refreshSize + 10f, TypedValue.COMPLEX_UNIT_DIP)
-                views.setViewLayoutHeight(R.id.dw_refresh_hit, style.refreshSize + 2f, TypedValue.COMPLEX_UNIT_DIP)
-            }
-        }
-
-        fun renderOne(context: Context, mgr: AppWidgetManager, id: Int) {
-            val views = RemoteViews(context.packageName, R.layout.usage_double_widget)
-            applyWidgetStyle(context, views, widgetStyle(context, id))
-
-            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            val refresh = Intent(context, UsageDoubleWidgetProvider::class.java)
-                .setAction(ACTION_REFRESH)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-            val refreshPending = PendingIntent.getBroadcast(context, 220_000 + id, refresh, flags)
-            views.setOnClickPendingIntent(R.id.dw_refresh, refreshPending)
-            views.setOnClickPendingIntent(R.id.dw_refresh_hit, refreshPending)
-            val cfg = Intent(context, DoubleWidgetConfigActivity::class.java)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                .setAction("double_cfg_$id")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            views.setOnClickPendingIntent(
-                R.id.dw_root,
-                PendingIntent.getActivity(context, 240_000 + id, cfg, flags)
-            )
-
-            val prefs = context.getSharedPreferences("usage_widget", Context.MODE_PRIVATE)
-            val topId = prefs.getString("double_top_$id", null)
-            val bottomId = prefs.getString("double_bottom_$id", null)
-
-            renderBlock(context, views, TOP, topId)
-            renderBlock(context, views, BOTTOM, bottomId)
-            mgr.updateAppWidget(id, views)
-        }
-
-        private fun renderBlock(context: Context, views: RemoteViews, ids: BlockIds, serviceId: String?) {
-            val svc = UsageWidgetProvider.findService(context, serviceId)
-            views.setTextColor(ids.updated, Color.parseColor("#9A9AA2"))
-            if (svc == null) {
-                val prompt = if (serviceId == null) "点击选择渠道" else "点击重新选择渠道"
-                showBlockStatus(views, ids, UsageWidgetProvider.displayTitle(serviceId, "用量"), "#8E8E93", prompt)
-                return
-            }
-            val titlePrefix = if (svc.optBoolean("isCurrentAccount", false)) "当前 · " else ""
-            val title = titlePrefix + UsageWidgetProvider.displayTitle(
-                svc.optString("id", ""),
-                svc.optString("title", "用量").ifEmpty { "用量" }
-            )
-            val accent = svc.optString("accent", "#8E8E93").ifEmpty { "#8E8E93" }
-            views.setTextViewText(ids.title, title)
-            views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (_: Exception) { Color.GRAY })
-            views.setTextViewText(ids.updated, UsageWidgetProvider.updatedText(context))
-
-            when (svc.optString("kind", "")) {
-                "loading" -> showBlockStatus(views, ids, title, accent, "加载中…")
-                "error" -> showBlockStatus(
-                    views,
-                    ids,
-                    title,
-                    accent,
-                    svc.optString("message", "出错了").ifEmpty { "出错了" }
-                )
-                "ok" -> {
-                    UsageWidgetProvider.renderServiceNote(views, ids.note, svc)
-                    val balance = svc.optJSONObject("balance")
-                    val summary = UsageWidgetProvider.apiSummary(svc.optJSONObject("apiInfo"))
-                    if (summary != null) {
-                        views.setViewVisibility(ids.windows, View.GONE)
-                        views.setViewVisibility(ids.status, View.GONE)
-                        views.setViewVisibility(ids.balance, View.VISIBLE)
-                        views.setTextViewText(ids.balanceValue, summary.first)
-                        views.setTextViewText(ids.balanceSub, summary.second)
-                        val quota = svc.optJSONObject("apiInfo")?.optJSONArray("quotas") != null
-                        if (quota) {
-                            UsageWidgetProvider.setSp(views, ids.balanceValue, 11.5f)
-                            UsageWidgetProvider.setSp(views, ids.balanceSub, 11.5f)
-                        }
-                    } else if (balance != null) {
-                        renderBlockBalance(views, ids, balance)
-                    } else {
-                        renderBlockWindows(views, ids, svc.optJSONArray("windows"))
-                    }
-                }
-                else -> showBlockStatus(views, ids, title, accent, "无数据")
-            }
-            UsageWidgetProvider.applyServiceHealth(views, svc, ids.dot, ids.updated, ids.status)
-        }
-
-        private fun showBlockStatus(
-            views: RemoteViews,
-            ids: BlockIds,
-            title: String,
-            accent: String,
-            text: String,
-        ) {
-            views.setTextViewText(ids.title, title)
-            views.setTextColor(ids.dot, try { Color.parseColor(accent) } catch (_: Exception) { Color.GRAY })
-            views.setTextViewText(ids.updated, "")
-            views.setViewVisibility(ids.note, View.GONE)
-            views.setViewVisibility(ids.windows, View.GONE)
-            views.setViewVisibility(ids.balance, View.GONE)
-            views.setViewVisibility(ids.status, View.VISIBLE)
-            views.setTextViewText(ids.status, text)
-            views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
-        }
-
-        private fun renderBlockWindows(views: RemoteViews, ids: BlockIds, wins: JSONArray?) {
-            views.setViewVisibility(ids.status, View.GONE)
-            views.setViewVisibility(ids.balance, View.GONE)
-            views.setViewVisibility(ids.windows, View.VISIBLE)
-            val n = wins?.length() ?: 0
-            var rendered = 0
-            for (i in 0 until 2) {
-                val w = if (i < n) wins?.optJSONObject(i) else null
-                if (w != null) {
-                    val label = w.optString("label", "")
-                    val rawPct = w.optDouble("pct", 0.0)
-                    val finitePct = if (rawPct.isFinite()) rawPct else 0.0
-                    val pct = Math.round(finitePct).toInt().coerceIn(0, 100)
-                    val resetAtMs = w.optLong("resetAtMs", 0L)
-                    val unstarted = UsageWidgetProvider.isUnstartedFiveHour(label, finitePct, resetAtMs)
-                    views.setViewVisibility(ids.rows[i], View.VISIBLE)
-                    views.setTextViewText(ids.labels[i], label)
-                    views.setTextViewText(ids.resets[i], if (unstarted) "" else UsageWidgetProvider.countdown(resetAtMs))
-                    views.setTextViewText(ids.pcts[i], if (unstarted) "未启" else "$pct%")
-                    val tint = if (unstarted) Color.parseColor("#8E8E93") else UsageWidgetProvider.barColor(pct)
-                    views.setTextColor(ids.pcts[i], tint)
-                    views.setProgressBar(ids.bars[i], 100, pct, false)
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        views.setColorStateList(ids.bars[i], "setProgressTintList", ColorStateList.valueOf(tint))
-                    }
-                    rendered++
-                } else {
-                    views.setViewVisibility(ids.rows[i], View.GONE)
-                }
-            }
-            if (rendered == 0) {
-                views.setViewVisibility(ids.note, View.GONE)
-                views.setViewVisibility(ids.windows, View.GONE)
-                views.setViewVisibility(ids.status, View.VISIBLE)
-                views.setTextViewText(ids.status, "无可展示窗口")
-                views.setTextColor(ids.status, Color.parseColor("#8E8E93"))
-            }
-        }
-
-        private fun renderBlockBalance(views: RemoteViews, ids: BlockIds, b: JSONObject) {
-            views.setViewVisibility(ids.status, View.GONE)
-            views.setViewVisibility(ids.windows, View.GONE)
-            views.setViewVisibility(ids.balance, View.VISIBLE)
-            val cur = b.optString("currency", "$").ifEmpty { "$" }
-            val rawBal = b.optDouble("balance", 0.0)
-            val bal = if (rawBal.isFinite()) rawBal else 0.0
-            val rawUsed = b.optDouble("used", 0.0)
-            val used = if (rawUsed.isFinite()) rawUsed else 0.0
-            views.setTextViewText(ids.balanceValue, "余额 $cur%.2f".format(Locale.US, bal))
-            val req = if (b.has("requestCount") && !b.isNull("requestCount")) b.optLong("requestCount", -1L).takeIf { it >= 0L } else null
-            val sub = if (req != null) {
-                "消耗 $cur%.2f · %,d 次".format(Locale.US, used, req)
-            } else {
-                "消耗 $cur%.2f".format(Locale.US, used)
-            }
-            views.setTextViewText(ids.balanceSub, sub)
-        }
+        fun renderOne(context: Context, mgr: AppWidgetManager, id: Int) =
+            UsageWidgetProvider.renderOne(context, mgr, id, double = true)
     }
 }

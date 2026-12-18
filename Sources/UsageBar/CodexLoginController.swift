@@ -131,18 +131,29 @@ final class CodexLoginController: NSObject, ObservableObject, NSWindowDelegate {
                     return
                 }
                 self.pending = creds
-                self.savePending()
+                await self.savePending()
+                guard !Task.isCancelled else { return }
                 self.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
             } catch { self.message = "无法启动登录程序，请检查所选 Codex 程序后重试。" }
         }
     }
 
-    func savePending() {
-        guard let pending, let store else { return }
-        if store.saveAccount(pending, expectedID: expectedID) {
+    func retrySave() {
+        guard !running, pending != nil else { return }
+        running = true
+        task = Task {
+            defer { running = false }
+            await savePending()
+        }
+    }
+
+    private func savePending() async {
+        guard let pending, let store, !Task.isCancelled else { return }
+        if await store.saveAccount(pending, expectedID: expectedID) {
+            guard !Task.isCancelled else { self.pending = nil; message = "账号已保存"; return }
             if switchAfterLogin {
-                if store.switchCLIAccount(pending.identity) {
+                if await store.switchCLIAccount(pending.identity, using: pending) {
                     self.pending = nil
                     message = store.accountNotice ?? "已切换，请重开 CLI 会话"
                 } else { message = store.accountError ?? "切换失败，请重试" }
@@ -179,7 +190,7 @@ private struct CodexLoginView: View {
                     ProgressView().controlSize(.small)
                     Button("取消登录") { controller.cancel() }
                 } else if controller.canRetrySave {
-                    Button("重试保存") { controller.savePending() }
+                    Button("重试保存") { controller.retrySave() }
                     Button("取消") { controller.cancel() }
                 } else {
                     Button("重新登录") { controller.start() }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 
@@ -7,6 +8,7 @@ final class RelayServer: @unchecked Sendable {
     private static let headerDelimiter = Data("\r\n\r\n".utf8)
 
     private let settings: RelaySettings
+    private let authorizationDigest: SHA256.Digest
     private let snapshotProvider: @Sendable () -> Data?
     private let maxRequestBytes: Int
     private let requestTimeout: TimeInterval
@@ -25,6 +27,7 @@ final class RelayServer: @unchecked Sendable {
         snapshotProvider: @escaping @Sendable () -> Data?
     ) {
         self.settings = settings
+        self.authorizationDigest = SHA256.hash(data: Data("Bearer \(settings.secret)".utf8))
         self.maxRequestBytes = max(256, maxRequestBytes)
         self.requestTimeout = max(0.05, requestTimeout)
         self.snapshotProvider = snapshotProvider
@@ -120,7 +123,32 @@ final class RelayServer: @unchecked Sendable {
         }
     }
 
+    static func allowsPeer(_ host: NWEndpoint.Host) -> Bool {
+        switch host {
+        case .ipv4(let address):
+            let b = address.rawValue
+            return b[0] == 127 || b[0] == 10
+                || (b[0] == 172 && (16...31).contains(b[1]))
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 100 && (64...127).contains(b[1]))
+        case .ipv6(let address):
+            if address.isIPv4Mapped, let v4 = address.asIPv4 {
+                return allowsPeer(.ipv4(v4))
+            }
+            return address.isLoopback || address.isLinkLocal || address.isUniqueLocal
+        default:
+            return false
+        }
+    }
+
+    var activeSessionCount: Int { queue.sync { activeSessions.count } }
+
     private func handle(_ conn: NWConnection) {
+        guard activeSessions.count < 32, case .hostPort(let host, _) = conn.endpoint,
+              Self.allowsPeer(host) else {
+            conn.cancel()
+            return
+        }
         let session = ConnectionSession(
             connection: conn,
             queue: queue,
@@ -146,7 +174,10 @@ final class RelayServer: @unchecked Sendable {
             let name = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
             if name == "authorization" {
                 let value = parts[1].trimmingCharacters(in: .whitespaces)
-                return value == "Bearer \(settings.secret)"
+                let digest = SHA256.hash(data: Data(value.utf8))
+                var difference: UInt8 = 0
+                for (a, b) in zip(digest, authorizationDigest) { difference |= a ^ b }
+                return difference == 0
             }
         }
         return false
@@ -221,7 +252,7 @@ final class RelayServer: @unchecked Sendable {
         }
 
         func cancel() {
-            finish(sending: nil)
+            close(abort: true)
         }
 
         func start() {
@@ -281,18 +312,24 @@ final class RelayServer: @unchecked Sendable {
             guard !finished else { return }
             finished = true
             timeoutItem?.cancel()
-            timeoutItem = nil
-            let cleanup = onFinished
+            guard let response else { return close(abort: false) }
+
+            // A client that stops reading must not retain a slot indefinitely.
+            let deadline = DispatchWorkItem { [weak self] in self?.close(abort: true) }
+            timeoutItem = deadline
+            queue.asyncAfter(deadline: .now() + timeout, execute: deadline)
+            connection.send(content: response, completion: .contentProcessed { [weak self] _ in
+                self?.close(abort: false)
+            })
+        }
+
+        private func close(abort: Bool) {
+            guard let cleanup = onFinished else { return }
             onFinished = nil
-            if let response {
-                connection.send(content: response, completion: .contentProcessed { [connection] _ in
-                    connection.cancel()
-                    cleanup?()
-                })
-            } else {
-                connection.cancel()
-                cleanup?()
-            }
+            finished = true
+            timeoutItem?.cancel()
+            if abort { connection.forceCancel() } else { connection.cancel() }
+            cleanup()
         }
     }
 }

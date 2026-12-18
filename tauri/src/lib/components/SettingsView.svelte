@@ -140,9 +140,20 @@
     setWindowAlertEnabled(kind, enabled).catch(() => {});
   }
 
+  let draftThresholds = $state<Partial<Record<AlertWindowKind, number>>>({});
+
   function onWindowThresholdInput(kind: AlertWindowKind, e: Event) {
     const percent = Number((e.target as HTMLInputElement).value);
     if (!Number.isFinite(percent)) return;
+    draftThresholds = { ...draftThresholds, [kind]: percent };
+  }
+
+  function onWindowThresholdCommit(kind: AlertWindowKind, e: Event) {
+    const percent = Number((e.target as HTMLInputElement).value);
+    if (!Number.isFinite(percent)) return;
+    const nextDrafts = { ...draftThresholds };
+    delete nextDrafts[kind];
+    draftThresholds = nextDrafts;
     setWindowAlertThreshold(kind, percent).catch(() => {
       if (kind === 'fiveHour') {
         setAlertThreshold(percent).catch(() => {});
@@ -216,10 +227,26 @@
     relayMsg = '';
     relayOk = true;
     try {
-      await setRelayConfig(url, secret);
+      await setRelayConfig(url, secret, true);
       relaySecret = '';
       relayOk = true;
       relayMsg = '已保存并连接';
+    } catch (e) {
+      relayOk = false;
+      relayMsg = `失败:${e}`;
+    } finally {
+      relaySaving = false;
+    }
+  }
+
+  async function onDisableRelay() {
+    relaySaving = true;
+    relayMsg = '';
+    relayOk = true;
+    try {
+      await setRelayConfig(relayUrl.trim(), '', false);
+      relayOk = true;
+      relayMsg = '已停用中转，切回本机直连';
     } catch (e) {
       relayOk = false;
       relayMsg = `失败:${e}`;
@@ -246,21 +273,31 @@
     {#if $mobile}
       <PairingView compact />
     {:else}
-      <!-- 手机中转:从 Mac 拉用量。url+secret 由 Mac 设置页二维码/文本提供。 -->
+      <!-- Mac 中转:从 Mac 拉用量，支持启停切换并保留本机代理配置。 -->
       <div class="panel">
-        <span class="label-semibold" style="font-size:12px;color:rgba(255,255,255,0.96);">手机中转（从 Mac 取用量）</span>
+        <div class="relay-header">
+          <span class="label-semibold" style="font-size:12px;color:rgba(255,255,255,0.96);">Mac 中转（从 Mac 取用量）</span>
+          {#if $config.relay?.enabled}
+            <span class="relay-active-badge">已启用</span>
+          {/if}
+        </div>
         <div class="cred-form" style="margin-top:8px;">
           <input class="cred-input" type="text" placeholder="Mac 地址 http://100.x.x.x:8787" bind:value={relayUrl} />
           <input class="cred-input" type="password" placeholder={$config.relay?.secret ? '密钥 secret（已保存，可留空）' : '密钥 secret'} bind:value={relaySecret} />
           <div class="cred-actions">
             <button type="button" class="cred-save" disabled={relaySaving} onclick={onSaveRelay}>
-              {relaySaving ? '连接中…' : '保存并连接'}
+              {relaySaving ? '处理中…' : '保存并连接'}
             </button>
+            {#if $config.relay?.enabled}
+              <button type="button" class="cred-secondary" disabled={relaySaving} onclick={onDisableRelay}>
+                停用中转
+              </button>
+            {/if}
             {#if relayMsg}
               <span class="cred-msg" style="color: {relayOk ? '#3FB950' : '#F85149'};">{relayMsg}</span>
             {/if}
           </div>
-          <span class="hint">手机只使用中转模式，直接显示 Mac 算好的用量；密钥已保存后，改地址时可留空。</span>
+          <span class="hint">启用后直接显示 Mac 算好的用量，密钥已保存后改地址可留空；可随时停用中转切回本机直连。</span>
         </div>
       </div>
     {/if}
@@ -316,6 +353,7 @@
           {#each ALERT_WINDOWS as meta (meta.kind)}
             {@const wcfg = resolveWindowAlert($config.alerts, meta.kind)}
             {@const rowEnabled = $config.alerts.enabled && wcfg.enabled}
+            {@const displayThreshold = draftThresholds[meta.kind] ?? wcfg.threshold}
             <div class="window-alert-group" style="opacity: {rowEnabled ? 1 : 0.58};">
               <label class="checkbox-row">
                 <input
@@ -333,7 +371,7 @@
               <div class="threshold-row">
                 <span class="label-medium" style="font-size: 11px; color: rgba(255,255,255,0.82);">阈值</span>
                 <span class="label-semibold tabular" style="font-size: 11px; color: rgba(255,255,255,0.9);">
-                  {Math.round(wcfg.threshold)}%
+                  {Math.round(displayThreshold)}%
                 </span>
               </div>
               <input
@@ -341,8 +379,9 @@
                 min="0"
                 max="100"
                 step="5"
-                value={wcfg.threshold}
+                value={displayThreshold}
                 oninput={(e) => onWindowThresholdInput(meta.kind, e)}
+                onchange={(e) => onWindowThresholdCommit(meta.kind, e)}
                 disabled={!rowEnabled}
                 class="slider"
               />
@@ -724,6 +763,23 @@
   gap: 8px;
 }
 
+.relay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.relay-active-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #3FB950;
+  background: rgba(63, 185, 80, 0.14);
+  border: 1px solid rgba(63, 185, 80, 0.3);
+  border-radius: 9999px;
+  padding: 1px 6px;
+}
+
 .cred-save {
   padding: 6px 12px;
   font-size: 11px;
@@ -735,7 +791,19 @@
   cursor: pointer;
 }
 
-.cred-save:disabled {
+.cred-secondary {
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.cred-save:disabled,
+.cred-secondary:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -769,6 +837,7 @@
   .checkbox-row,
   .rule-btn,
   .cred-save,
+  .cred-secondary,
   .cred-input {
     min-height: 40px;
   }

@@ -294,9 +294,10 @@ final class MenuBarQuotaIndicatorTests: XCTestCase {
             XCTAssertEqual(Double(try XCTUnwrap(highestInk(badgeRep, from: 40))) / 2, 1, accuracy: 0.6, "flipped \(flipped)")
         }
 
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("agent-coops/tasks/menu-bar-quota-indicator/evidence/offscreen")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("menu-bar-quota-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let cached = project(runtime(status: .stale(windows(80, 10), cachedAt: now, error: "x")))
         let dash = project(runtime("codex-a", fetcher: .codexWham, status: .ok(Usage(codexCredits: CodexCredits(balance: 3, unlimited: false)), fetchedAt: now)))
         let warning = project(runtime(status: .ok(windows(10, 90), fetchedAt: now)), alert: .init(cardID: "card", count: 1, severity: .warning))

@@ -100,9 +100,9 @@ export function setAlertCooldownMinutes(minutes: number): Promise<void> {
   return invoke('set_alert_cooldown_minutes', { minutes });
 }
 
-// commands.rs set_relay_config(url, secret)
-export function setRelayConfig(url: string, secret: string): Promise<void> {
-  return invoke('set_relay_config', { url, secret, enabled: true });
+// commands.rs set_relay_config(url, secret, enabled)
+export function setRelayConfig(url: string, secret: string, enabled = true): Promise<void> {
+  return invoke('set_relay_config', { url, secret, enabled });
 }
 
 export function pairRelay(code: string): Promise<void> {

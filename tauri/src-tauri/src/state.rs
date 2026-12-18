@@ -243,6 +243,23 @@ impl AppState {
         self.routing.lock().unwrap().clone()
     }
 
+    pub async fn disable_relay(&self) -> Result<(), String> {
+        let _operation = self.relay_operation.lock().await;
+        {
+            let mut config = self.config.lock().unwrap();
+            let mut next = config.clone();
+            if let Some(relay) = &mut next.relay {
+                relay.enabled = false;
+            }
+            config_store::save(&next).map_err(|e| format!("配置保存失败:{e}"))?;
+            *config = next;
+        }
+        *self.relay_snapshots.lock().unwrap() = None;
+        *self.routing.lock().unwrap() = None;
+        self.rebuild_states();
+        Ok(())
+    }
+
     // 将中转快照写入 relay_snapshots(保留既有签名兼容单测)。
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn apply_relay(&self, services: Vec<ServiceSnapshot>) {
@@ -543,6 +560,9 @@ impl AppState {
         let config_changed_ref = &mut config_changed;
         self.run_single_flight(|| async move {
             let _operation = self.relay_operation.lock().await;
+            if !self.relay_enabled() {
+                return;
+            }
             match fetchers::fetch_relay(relay).await {
                 Ok(payload) => {
                     // 若拉取期间用户已重新配对新中转地址/密钥,丢弃过期响应。
@@ -631,6 +651,14 @@ impl AppState {
             return;
         }
 
+        self.run_single_flight(|| self.refresh_direct(app)).await;
+    }
+
+    pub async fn refresh_direct(&self, app: &AppHandle) {
+        let _operation = self.relay_operation.lock().await;
+        if self.relay_enabled() {
+            return;
+        }
         #[cfg(mobile)]
         {
             self.set_enabled_errors("请先配置手机中转");
@@ -644,51 +672,47 @@ impl AppState {
 
         #[cfg(not(mobile))]
         {
-            self.run_single_flight(|| async move {
-                let _operation = self.relay_operation.lock().await;
-                // 1) 锁取需要的 enabled 配置克隆,随即放锁。
-                let services = {
-                    let config = self.config.lock().unwrap();
-                    config
-                        .services
-                        .iter()
-                        .filter(|c| c.enabled)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                };
+            // 1) 锁取需要的 enabled 配置克隆,随即放锁。
+            let services = {
+                let config = self.config.lock().unwrap();
+                config
+                    .services
+                    .iter()
+                    .filter(|c| c.enabled)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
 
-                // 2) 并发取数:各服务独立,一个失败不影响其他。
-                let mut set = tokio::task::JoinSet::new();
-                for cfg in services {
-                    set.spawn(async move {
-                        let outcome = fetchers::fetch_service(&cfg).await;
-                        (cfg.id, outcome)
-                    });
+            // 2) 并发取数:各服务独立,一个失败不影响其他。
+            let mut set = tokio::task::JoinSet::new();
+            for cfg in services {
+                set.spawn(async move {
+                    let outcome = fetchers::fetch_service(&cfg).await;
+                    (cfg.id, outcome)
+                });
+            }
+
+            // 3) 逐个回锁 apply,收集待发通知。
+            let mut pending: Vec<(String, String)> = Vec::new();
+            while let Some(res) = set.join_next().await {
+                if let Ok((id, outcome)) = res {
+                    pending.extend(self.apply_outcome(&id, outcome));
                 }
+            }
 
-                // 3) 逐个回锁 apply,收集待发通知。
-                let mut pending: Vec<(String, String)> = Vec::new();
-                while let Some(res) = set.join_next().await {
-                    if let Ok((id, outcome)) = res {
-                        pending.extend(self.apply_outcome(&id, outcome));
-                    }
-                }
+            // 4) 发送通知(在持有 AppHandle 时)。
+            for (title, body) in pending {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show();
+            }
 
-                // 4) 发送通知(在持有 AppHandle 时)。
-                for (title, body) in pending {
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title(title)
-                        .body(body)
-                        .show();
-                }
+            *self.last_updated.lock().unwrap() = Some(Utc::now());
 
-                *self.last_updated.lock().unwrap() = Some(Utc::now());
-
-                let _ = app.emit("usage-updated", ());
-            })
-            .await;
+            let _ = app.emit("usage-updated", ());
         }
     }
 
@@ -950,6 +974,40 @@ mod tests {
         st.set_window_alert_threshold("weekly", 88.0).unwrap();
         assert_eq!(st.config.lock().unwrap().alerts.weekly.threshold, 88.0);
         assert_eq!(st.config.lock().unwrap().alerts.five_hour.threshold, 60.0);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn disabling_relay_survives_in_flight_and_queued_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("USAGE_DASHBOARD_HOME", dir.path());
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                include_str!("../tests/fixtures/mac-relay.json"),
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut relay = crate::pairing::validate_relay(&server.uri(), "test").unwrap();
+        let mut config = AppConfig::default();
+        config.relay = Some(relay.clone());
+        config.proxy_url = Some("http://127.0.0.1:7897".into());
+        let state = AppState::new(config);
+
+        let (_, disabled) = tokio::join!(biased; state.refresh_relay_once(&relay), state.disable_relay());
+        disabled.unwrap();
+        state.refresh_relay_once(&relay).await;
+        assert!(!state.relay_enabled());
+        assert!(state.routing().is_none());
+        assert!(state.relay_snapshots.lock().unwrap().is_none());
+        let saved = config_store::load();
+        relay.enabled = false;
+        assert_eq!(saved.relay, Some(relay));
+        assert_eq!(saved.proxy_url.as_deref(), Some("http://127.0.0.1:7897"));
+        std::env::remove_var("USAGE_DASHBOARD_HOME");
     }
 
     #[tokio::test]

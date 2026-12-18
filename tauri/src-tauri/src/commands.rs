@@ -338,17 +338,22 @@ pub fn request_pin_double_widget() -> Result<bool, String> {
     Err("仅 Android 支持添加主屏小组件".to_string())
 }
 
-// 设置中转 relay 配置。手机端目前固定使用中转模式:
-// - url 必填。
-// - secret 首次必填;后续改地址时可留空,沿用已保存的 secret。
+// 启用时首次必填密钥，后续可留空沿用已保存的密钥。
 #[tauri::command]
 pub async fn set_relay_config(
     app: AppHandle,
     state: State<'_, AppState>,
     url: String,
     secret: String,
-    _enabled: bool,
+    enabled: bool,
 ) -> Result<(), String> {
+    if !enabled {
+        state.disable_relay().await?;
+        let _ = app.emit("config-updated", ());
+        // 切换模式后的首刷不能与尚未结束的中转刷新合并。
+        state.refresh_direct(&app).await;
+        return Ok(());
+    }
     let secret = if secret.trim().is_empty() {
         state.config.lock().unwrap().relay.as_ref().map(|r| r.secret.clone()).unwrap_or_default()
     } else { secret };

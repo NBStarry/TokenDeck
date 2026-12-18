@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import Darwin
+import os
 
 enum KeychainBridge {
     static let nonInteractiveTimeout: TimeInterval = 5.0
@@ -134,11 +135,47 @@ enum KeychainBridge {
         )
     }
 
+    struct HelperTrustCache {
+        private struct Identity: Equatable {
+            let path: String
+            let device: dev_t
+            let fingerprint: FileFingerprint
+            let changeSec: Int
+            let changeNsec: Int
+
+            init?(_ url: URL) {
+                var st = Darwin.stat()
+                guard lstat(url.path, &st) == 0, st.st_mode & Darwin.S_IFMT == Darwin.S_IFREG else { return nil }
+                path = url.path
+                device = st.st_dev
+                fingerprint = FileFingerprint(exists: true, mtimeSec: st.st_mtimespec.tv_sec,
+                                              mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size, inode: st.st_ino)
+                // 即使被原地改写后复原 mtime，ctime 变化仍会要求重新验签。
+                changeSec = st.st_ctimespec.tv_sec
+                changeNsec = st.st_ctimespec.tv_nsec
+            }
+        }
+
+        private let verified = OSAllocatedUnfairLock<Identity?>(initialState: nil)
+
+        func check(_ url: URL, validate: () -> Bool) -> Bool {
+            guard let identity = Identity(url) else { return false }
+            if verified.withLock({ $0 == identity }) { return true }
+            guard validate(), Identity(url) == identity else { return false }
+            verified.withLock { $0 = identity }
+            return true
+        }
+    }
+
+    private static let helperTrust = HelperTrustCache()
+
     private static func trustedHelper(_ url: URL) -> Bool {
-        guard let requirement = cachedOwnRequirement else { return false }
-        var helper: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &helper) == errSecSuccess,
-              let helper else { return false }
-        return SecStaticCodeCheckValidity(helper, [], requirement) == errSecSuccess
+        helperTrust.check(url) {
+            guard let requirement = cachedOwnRequirement else { return false }
+            var helper: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(url as CFURL, [], &helper) == errSecSuccess,
+                  let helper else { return false }
+            return SecStaticCodeCheckValidity(helper, [], requirement) == errSecSuccess
+        }
     }
 }

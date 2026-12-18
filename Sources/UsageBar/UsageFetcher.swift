@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 protocol UsageFetcher {
@@ -32,6 +33,12 @@ private func capitalizedPlan(_ value: Any?) -> String? {
     return s.prefix(1).uppercased() + s.dropFirst()
 }
 
+private func finiteNumber(_ value: Any?) -> Double? {
+    if let text = value as? String, let number = Double(text), number.isFinite { return number }
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+    return n.doubleValue
+}
+
 // ─── Claude ───────────────────────────────────────────────────
 struct ClaudeFetcher: UsageFetcher {
     let serviceID = "claude"
@@ -53,20 +60,17 @@ struct ClaudeFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
+        return parse(json, status: status)
+    }
+
+    func parse(_ json: Any, status: Int) -> FetchOutcome {
         if status == 401 { return .failure("Claude 登录已过期,请重新登录") }
         if status < 200 || status >= 300 { return .failure("接口请求失败 (HTTP \(status))") }
         guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
 
         var windows: [UsageWindow] = []
         for (key, label) in [("five_hour", "5 小时"), ("seven_day", "周")] {
-            guard let w = data[key] as? [String: Any], let util = w["utilization"] else { continue }
-            let pct: Double
-            switch util {
-            case let d as Double: pct = d
-            case let i as Int: pct = Double(i)
-            case let s as String: guard let d = Double(s) else { continue }; pct = d
-            default: continue
-            }
+            guard let w = data[key] as? [String: Any], let pct = finiteNumber(w["utilization"]) else { continue }
             windows.append(UsageWindow(label: label,
                                        pct: (pct * 10).rounded() / 10,
                                        resetAt: dateFromISO(w["resets_at"])))
@@ -243,34 +247,43 @@ struct NewAPIFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
-        if selfStatus == 401 { return .failure("\(title) 访问令牌已失效,请重新生成") }
-        if selfStatus < 200 || selfStatus >= 300 { return .failure("接口请求失败 (HTTP \(selfStatus))") }
-        guard let selfObj = selfJSON as? [String: Any] else { return .failure("接口返回结构异常") }
+        let parsed = parse(selfJSON, status: selfStatus, quotaPerUnit: creds.quotaPerUnit, currency: creds.currency)
+        guard case .success(let usage) = parsed, let info = usage.balance else { return parsed }
+
+        // 2) 模型广场(公开接口,失败不致命)
+        let models = await fetchModels(base: base, headers: authHeaders)
+        return .success(Usage(balance: BalanceInfo(balance: info.balance, used: info.used, currency: info.currency,
+                                                   requestCount: info.requestCount, models: models)))
+    }
+
+    func parse(_ json: Any, status: Int, quotaPerUnit: Double, currency: String) -> FetchOutcome {
+        if status == 401 { return .failure("\(title) 访问令牌已失效,请重新生成") }
+        if status < 200 || status >= 300 { return .failure("接口请求失败 (HTTP \(status))") }
+        guard let selfObj = json as? [String: Any] else { return .failure("接口返回结构异常") }
         if selfObj["success"] as? Bool == false {
             let msg = (selfObj["message"] as? String) ?? "未知错误"
             if msg.contains("access token") { return .failure("\(title) 访问令牌无效,请重新生成") }
             return .failure("接口返回错误:\(msg)")
         }
         guard let data = selfObj["data"] as? [String: Any],
-              let quota = numeric(data["quota"]) else {
+              let quota = finiteNumber(data["quota"]) else {
             return .failure("未解析到余额数据(接口结构可能已变)")
         }
-        let unit = creds.quotaPerUnit > 0 ? creds.quotaPerUnit : 500000
+        let unit = quotaPerUnit > 0 ? quotaPerUnit : 500000
         let balance = quota / unit
-        let used = (numeric(data["used_quota"]) ?? 0) / unit
-        let reqCount = (data["request_count"] as? Int) ?? numeric(data["request_count"]).map { Int($0) }
-
-        // 2) 模型广场(公开接口,失败不致命)
-        let models = await fetchModels(base: base, headers: authHeaders)
-
-        let info = BalanceInfo(balance: balance, used: used, currency: creds.currency,
-                               requestCount: reqCount, models: models)
+        let used = (finiteNumber(data["used_quota"]) ?? 0) / unit
+        let reqCount = finiteNumber(data["request_count"]).flatMap { Int(exactly: $0) }
+        let info = BalanceInfo(balance: balance, used: used, currency: currency, requestCount: reqCount, models: [])
         return .success(Usage(balance: info))
     }
 
     private func fetchModels(base: String, headers: [String: String]) async -> [ModelEntry] {
-        guard let (json, status) = try? await Http.getJSON("\(base)/api/pricing", headers: headers),
-              status >= 200, status < 300,
+        guard let (json, status) = try? await Http.getJSON("\(base)/api/pricing", headers: headers) else { return [] }
+        return parseModels(json, status: status)
+    }
+
+    func parseModels(_ json: Any, status: Int) -> [ModelEntry] {
+        guard status >= 200, status < 300,
               let obj = json as? [String: Any],
               let list = obj["data"] as? [[String: Any]] else { return [] }
 
@@ -330,15 +343,6 @@ struct NewAPIFetcher: UsageFetcher {
             return r.vendor
         }
         return "其他"
-    }
-
-    private func numeric(_ value: Any?) -> Double? {
-        switch value {
-        case let d as Double: return d
-        case let i as Int: return Double(i)
-        case let s as String: return Double(s)
-        default: return nil
-        }
     }
 }
 

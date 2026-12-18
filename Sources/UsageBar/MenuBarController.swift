@@ -6,6 +6,7 @@ import SwiftUI
 final class MenuBarController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
+    private let host: NSHostingController<PopoverContent>
     private let store: UsageStore
     private let previewHeight: CGFloat?
     private var cancellables = Set<AnyCancellable>()
@@ -25,9 +26,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    private struct PopoverContent: View {
+        let store: UsageStore
+        var height: CGFloat
+        let showsRelayPanel: Bool
+
+        var body: some View {
+            PopoverRootView(availableHeight: height, showsRelayPanel: showsRelayPanel).environmentObject(store)
+        }
+    }
+
     init(store: UsageStore, previewHeight: CGFloat? = nil) {
         self.store = store
         self.previewHeight = previewHeight
+        host = NSHostingController(rootView: PopoverContent(store: store, height: previewHeight ?? 680,
+                                                          showsRelayPanel: previewHeight == nil))
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -60,7 +73,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        let host = NSHostingController(rootView: PopoverRootView().environmentObject(store))
         // 让 popover 随 SwiftUI 内容(如展开模型列表)自动调整大小,否则内容会被截断。
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
@@ -103,9 +115,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         } else {
             let accountChanged = store.synchronizeCurrentAccount()
             let height = previewHeight ?? max(160, (button.window?.screen?.visibleFrame.height ?? 720) - 32)
-            let host = NSHostingController(rootView: PopoverRootView(availableHeight: height, showsRelayPanel: previewHeight == nil).environmentObject(store))
-            host.sizingOptions = [.preferredContentSize]
-            popover.contentViewController = host
+            if host.rootView.height != height { host.rootView.height = height }
             let anchor = previewAnchor ?? button
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()

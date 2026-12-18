@@ -53,8 +53,9 @@ final class UsageStore: ObservableObject {
         await refresh()
     }
 
-    func needsCLILogin(_ id: String) -> Bool {
-        dependencies.savedCredentials(id)?.canLoginToCLI != true
+    private func loadSavedCredentials(_ id: String) async -> CredentialStore.CodexCreds? {
+        if let asyncSavedCredentials { return await asyncSavedCredentials(id) }
+        return dependencies.savedCredentials(id)
     }
 
     /// 判断给定 serviceID 是否是本机已存且非当前的 Codex 账号（供分流卡一键切号按钮判断）。
@@ -63,19 +64,26 @@ final class UsageStore: ObservableObject {
     }
 
     @discardableResult
-    func switchCLIAccount(_ id: String) -> Bool {
+    func switchCLIAccount(_ id: String, using target: CredentialStore.CodexCreds? = nil,
+                          onNeedsLogin: (() -> Void)? = nil) async -> Bool {
         guard !isSwitchingAccount, config.codexAccounts.contains(where: { $0.id == id }) else { return false }
+        isSwitchingAccount = true
+        var needsLogin = false
+        defer {
+            isSwitchingAccount = false
+            if needsLogin { onNeedsLogin?() }
+        }
         accountNotice = nil
         accountError = nil
-        guard let creds = dependencies.savedCredentials(id), creds.canLoginToCLI else {
-            accountError = "请先重新登录该账号以补齐 CLI 登录信息"
+        let loaded: CredentialStore.CodexCreds? = if let target { target } else { await loadSavedCredentials(id) }
+        guard let creds = loaded, creds.identity == id, creds.canLoginToCLI else {
+            needsLogin = true
+            if onNeedsLogin == nil { accountError = "请先重新登录该账号以补齐 CLI 登录信息" }
             return false
         }
-        isSwitchingAccount = true
-        defer { isSwitchingAccount = false }
         do {
-            try dependencies.switchCredentials(creds)
-            synchronizeCurrentAccount()
+            try await dependencies.switchCredentials(creds, Set(config.codexAccounts.map(\.id)))
+            synchronizeCurrentAccount(force: true)
             guard currentAccountID == id else { throw CodexAccountSwitcher.SwitchError.changed }
             let orderNotice = accountNotice
             accountNotice = "已切换。请新开或重新打开 Codex CLI 会话使用该账号。" + (orderNotice.map { " " + $0 } ?? "")
@@ -83,7 +91,7 @@ final class UsageStore: ObservableObject {
             Task { await refresh() }
             return true
         } catch {
-            synchronizeCurrentAccount()
+            synchronizeCurrentAccount(force: true)
             recomputeRouting(persist: true)
             accountError = error.localizedDescription
             return false
@@ -129,11 +137,7 @@ final class UsageStore: ObservableObject {
             self.routingSnapshot = persisted
         }
 
-        if let fpProvider = self.codexAuthFingerprintProvider {
-            self.lastCodexAuthFingerprint = fpProvider()
-        }
-
-        synchronizeCurrentAccount()
+        synchronizeCurrentAccount(force: true)
         rebuildStates()
         self.config = configWithCardOrder(config.cardOrder)
         refreshActiveAlertsFromCurrentStates()
@@ -141,9 +145,11 @@ final class UsageStore: ObservableObject {
     }
 
     @discardableResult
-    func synchronizeCurrentAccount() -> Bool {
+    func synchronizeCurrentAccount(force: Bool = false) -> Bool {
         if let fpProvider = codexAuthFingerprintProvider {
-            lastCodexAuthFingerprint = fpProvider()
+            let fingerprint = fpProvider()
+            if !force && fingerprint == lastCodexAuthFingerprint { return false }
+            lastCodexAuthFingerprint = fingerprint
         }
         let next: CredentialStore.CodexCreds?
         if case .ok(let creds) = dependencies.currentCredentials() { next = creds } else { next = nil }
@@ -180,33 +186,29 @@ final class UsageStore: ObservableObject {
     /// 5s 身份轮询快路径：先 stat() 校验 ~/.codex/auth.json 的 mtime/size/inode，未变化时直接跳过读盘与 JWT 解码。
     @discardableResult
     func pollCurrentAccountIfChanged() -> Bool {
-        if let fpProvider = codexAuthFingerprintProvider {
-            let currentFP = fpProvider()
-            if currentFP == lastCodexAuthFingerprint {
-                return false
-            }
-            lastCodexAuthFingerprint = currentFP
-        }
+        guard !isSwitchingAccount else { return false }
         return synchronizeCurrentAccount()
     }
 
-    func addCurrentAccount() {
+    func addCurrentAccount() async {
+        guard !isSwitchingAccount else { return }
         accountNotice = nil
-        synchronizeCurrentAccount()
+        synchronizeCurrentAccount(force: true)
         guard let creds = currentCredentials else {
             accountError = "未找到可识别的 Codex 登录，请先登录订阅账号"
             return
         }
-        saveAccount(creds)
+        await saveAccount(creds)
     }
 
-    func importAccount(from url: URL) {
+    func importAccount(from url: URL) async {
+        guard !isSwitchingAccount else { return }
         accountNotice = nil
         accountError = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         switch dependencies.importCredentials(url) {
-        case .ok(let creds): saveAccount(creds)
+        case .ok(let creds): await saveAccount(creds)
         case .missingFile: accountError = "所选目录未找到 auth.json，请先在该目录完成 Codex 登录"
         case .parseError: accountError = "无法读取登录文件，请选择 Codex 登录目录或有效的 auth.json"
         case .incomplete: accountError = "登录文件缺少订阅账号身份，请使用 ChatGPT 账号登录后重试"
@@ -214,16 +216,23 @@ final class UsageStore: ObservableObject {
     }
 
     @discardableResult
-    func saveAccount(_ creds: CredentialStore.CodexCreds, expectedID: String? = nil) -> Bool {
+    func saveAccount(_ creds: CredentialStore.CodexCreds, expectedID: String? = nil) async -> Bool {
+        guard !isSwitchingAccount else { return false }
+        isSwitchingAccount = true
+        defer { isSwitchingAccount = false }
         accountNotice = nil
         if let expectedID, expectedID != creds.identity {
             accountError = "登录的账号不匹配，请选择原账号重新登录"
             return false
         }
+        if let expectedID, !config.codexAccounts.contains(where: { $0.id == expectedID }) {
+            accountError = "账号已移除，请重新添加"
+            return false
+        }
         accountError = nil
-        let previous = dependencies.savedCredentials(creds.identity)
+        let previous = await loadSavedCredentials(creds.identity)
         do {
-            try dependencies.saveCredentials(creds)
+            try await dependencies.saveCredentials(creds)
             var next = config
             if !next.codexAccounts.contains(where: { $0.id == creds.identity }) {
                 next.codexAccounts.append(CodexAccount(id: creds.identity, name: creds.displayName))
@@ -232,9 +241,10 @@ final class UsageStore: ObservableObject {
                 next.codexAccounts[index].name = creds.displayName
             }
             guard applyConfig(next) else {
-                if let previous { try dependencies.saveCredentials(previous) }
-                else { try dependencies.removeCredentials(creds.identity) }
-                accountError = configSaveError
+                let failure = configSaveError
+                if let previous { try await dependencies.saveCredentials(previous) }
+                else { try await dependencies.removeCredentials(creds.identity) }
+                accountError = failure
                 return false
             }
             generations[creds.identity] = UUID()
@@ -251,9 +261,11 @@ final class UsageStore: ObservableObject {
         return "Codex 账号 " + id.suffix(6)
     }
 
-    func removeAccount(_ id: String) {
+    func removeAccount(_ id: String) async {
+        guard !isSwitchingAccount, config.codexAccounts.contains(where: { $0.id == id }) else { return }
+        isSwitchingAccount = true
+        defer { isSwitchingAccount = false }
         accountNotice = nil
-        guard config.codexAccounts.contains(where: { $0.id == id }) else { return }
         var next = config
         next.codexAccounts.removeAll { $0.id == id }
         next.cardOrder.removeAll { $0 == id }
@@ -264,13 +276,6 @@ final class UsageStore: ObservableObject {
             accountError = error.localizedDescription
             return
         }
-        do {
-            try dependencies.removeCredentials(id)
-            accountError = nil
-            accountNotice = "账号已移除"
-        } catch {
-            accountError = "账号已移除，但钥匙串旧副本清理失败（\(error.localizedDescription)）"
-        }
         config = next
         configSaveError = nil
         generations[id] = UUID()
@@ -278,6 +283,13 @@ final class UsageStore: ObservableObject {
         config = configWithCardOrder(config.cardOrder)
         refreshActiveAlertsFromCurrentStates()
         recomputeRouting(persist: true)
+        do {
+            try await dependencies.removeCredentials(id)
+            accountError = nil
+            accountNotice = "账号已移除"
+        } catch {
+            accountError = "账号已移除，但钥匙串旧副本清理失败（\(error.localizedDescription)）"
+        }
     }
 
     func start() {
@@ -553,10 +565,8 @@ final class UsageStore: ObservableObject {
         if runtime.config.fetcher == .codexWham {
             if id == currentAccountID {
                 credentials = currentCredentials
-            } else if let bgLoader = asyncSavedCredentials {
-                credentials = await bgLoader(id)
             } else {
-                credentials = dependencies.savedCredentials(id)
+                credentials = await loadSavedCredentials(id)
             }
         } else {
             credentials = nil

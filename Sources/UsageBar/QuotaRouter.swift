@@ -557,6 +557,7 @@ enum QuotaRouter {
     struct PreviousPoolState: Sendable, Equatable {
         let tier: QuotaTier
         let tierChangedAt: String?
+        var primaryServiceId: String? = nil
     }
 
     struct PreviousState: Sendable, Equatable {
@@ -573,7 +574,9 @@ enum QuotaRouter {
         init(snapshot: QuotaRoutingSnapshot) {
             self.gemini = PreviousPoolState(tier: snapshot.pools.gemini.tier, tierChangedAt: snapshot.pools.gemini.tierChangedAt)
             self.claude = PreviousPoolState(tier: snapshot.pools.claude.tier, tierChangedAt: snapshot.pools.claude.tierChangedAt)
-            self.codex = PreviousPoolState(tier: snapshot.pools.codex.tier, tierChangedAt: snapshot.pools.codex.tierChangedAt)
+            self.codex = PreviousPoolState(tier: snapshot.pools.codex.tier,
+                                           tierChangedAt: snapshot.pools.codex.tierChangedAt,
+                                           primaryServiceId: snapshot.pools.codex.primary?.serviceId)
         }
     }
 
@@ -957,7 +960,7 @@ enum QuotaRouter {
             resetWkAt: primaryAccount.resetWkAt,
             observedAt: primaryAccount.syncedAt,
             isStale: primaryAccount.isStale,
-            previous: previous,
+            previous: previous?.primaryServiceId == primaryAccount.serviceId ? previous : nil,
             now: now,
             nowISO: nowISO
         )

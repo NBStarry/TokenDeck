@@ -60,21 +60,37 @@
       : 900_000
   );
 
-  const anyPoolStale = $derived(
-    routing != null &&
-      ((routing.pools.gemini.available && routing.pools.gemini.stale) ||
-        (routing.pools.claude.available && routing.pools.claude.stale) ||
-        (routing.pools.codex.available && routing.pools.codex.stale))
+  const isGeneratedStale = $derived(
+    routing != null && Number.isFinite(generatedMs) && ageMs > staleThresholdMs
   );
 
-  const isStale = $derived(
-    routing != null &&
-      ((Number.isFinite(generatedMs) && ageMs > staleThresholdMs) || anyPoolStale)
+  const availablePools = $derived.by(() => {
+    if (!routing) return [];
+    return [routing.pools.gemini, routing.pools.claude, routing.pools.codex].filter(
+      (p) => p.available
+    );
+  });
+
+  const allAvailableStale = $derived(
+    availablePools.length > 0 && availablePools.every((p) => p.stale)
   );
 
+  const isStale = $derived(routing != null && (isGeneratedStale || allAvailableStale));
+
+  // Align with macOS QuotaRouter.staleAgeMinutes: require generatedAt expired OR all available pools stale,
+  // and measure age from the oldest underlying source timestamp rather than only generatedAt.
   const staleBadgeText = $derived.by(() => {
-    if (!isStale) return null;
-    const mins = Math.max(1, Math.round(ageMs / 60_000));
+    if (!routing || !isStale) return null;
+    let oldestMs: number | null = isGeneratedStale ? generatedMs : null;
+    for (const iso of [routing.sources.antigravityObservedAt, routing.sources.codexSyncedAt]) {
+      if (!iso) continue;
+      const parsed = Date.parse(iso);
+      if (!Number.isFinite(parsed)) continue;
+      oldestMs = oldestMs === null ? parsed : Math.min(oldestMs, parsed);
+    }
+    const refMs = oldestMs ?? (Number.isFinite(generatedMs) ? generatedMs : null);
+    if (refMs === null) return null;
+    const mins = Math.max(1, Math.floor(Math.max(0, effectiveNow - refMs) / 60_000));
     return `缓存 ${mins}m`;
   });
 

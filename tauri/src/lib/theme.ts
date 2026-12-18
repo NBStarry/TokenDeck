@@ -121,7 +121,7 @@ export function tierLabel(tier: RoutingTier | string | null | undefined): string
     case 'CRITICAL':
       return '熔断';
     default:
-      return '未知';
+      return '未接入';
   }
 }
 

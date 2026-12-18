@@ -38,7 +38,7 @@ struct PopoverRootView: View {
                                 canSwitchAccount: { store.canSwitchAccount($0) },
                                 onToggleCollapse: { store.setRoutingCardCollapsed($0) },
                                 onSwitchAccount: { serviceID in
-                                    _ = store.switchCLIAccount(serviceID)
+                                    Task { await store.switchCLIAccount(serviceID) }
                                 }
                             )
                         }

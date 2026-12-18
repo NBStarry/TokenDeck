@@ -11,11 +11,18 @@ struct UsageDependencies {
     var currentCredentials: () -> CredentialStore.CodexCredResult = CredentialStore.codexCreds
     var importCredentials: (URL) -> CredentialStore.CodexCredResult = CredentialStore.codexCreds(at:)
     var savedCredentials: (String) -> CredentialStore.CodexCreds? = CredentialStore.savedCodexCredentials
-    var saveCredentials: (CredentialStore.CodexCreds) throws -> Void = CredentialStore.saveCodexCredentials
-    var switchCredentials: (CredentialStore.CodexCreds) throws -> Void = { target in
-        try CodexAccountSwitcher().switchAccount(to: target, savePrevious: CredentialStore.saveCodexCredentials)
+    var saveCredentials: @MainActor (CredentialStore.CodexCreds) async throws -> Void = { creds in
+        try await Task.detached(priority: .userInitiated) { try CredentialStore.saveCodexCredentials(creds) }.value
     }
-    var removeCredentials: (String) throws -> Void = CredentialStore.removeCodexCredentials
+    var switchCredentials: @MainActor (CredentialStore.CodexCreds, Set<String>) async throws -> Void = { target, savedIDs in
+        try await Task.detached(priority: .userInitiated) {
+            try CodexAccountSwitcher().switchAccount(to: target, savedAccountIDs: savedIDs,
+                                                     savePrevious: CredentialStore.saveCodexCredentials)
+        }.value
+    }
+    var removeCredentials: @MainActor (String) async throws -> Void = { id in
+        try await Task.detached(priority: .userInitiated) { try CredentialStore.removeCodexCredentials(id) }.value
+    }
     var saveAPIKey: (String, String) throws -> Void = CredentialStore.saveAPIKey
     var saveConfig: (AppConfig) throws -> Void = AppConfigStore.save
     var readCache: (String) -> UsageCache.Cached? = UsageCache.read

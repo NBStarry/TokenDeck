@@ -13,7 +13,7 @@ try {
   const { config: configStore, mobile: mobileStore } = await server.ssrLoadModule('/src/lib/store.ts');
   const { cardSummary, cardSummarySegments, collapsedQuotaBriefs } = await server.ssrLoadModule('/src/lib/cardSummary.ts');
   const { creditAmount } = await server.ssrLoadModule('/src/lib/codexCredits.ts');
-  const { brandColor, displayAccent, resetCountdown, isUnstartedFiveHourWindow } = await server.ssrLoadModule('/src/lib/theme.ts');
+  const { brandColor, displayAccent, resetCountdown, isUnstartedFiveHourWindow, tierLabel } = await server.ssrLoadModule('/src/lib/theme.ts');
 
   const appHtml = await readFile('src/app.html', 'utf8');
   assert.match(appHtml, /<html lang="zh-CN">/);
@@ -417,10 +417,33 @@ try {
   assert.match(htmlRoutingCollapsed, /aria-expanded="false"/);
   assert.doesNotMatch(htmlRoutingCollapsed, /[🟢🔵🟡🔴]/);
 
+  assert.equal(tierLabel('UNKNOWN'), '未接入');
+  assert.equal(tierLabel(undefined), '未接入');
+
   const htmlRoutingStale = render(RoutingCard, {
     props: { routing: sampleRouting, collapsed: false, nowMs: baseNow + 25 * 60_000 },
   }).body;
   assert.match(htmlRoutingStale, /缓存 25m/);
+
+  // TD-6: single stale pool must NOT mark whole card stale; all available stale must measure from oldest source (180m), not generatedAt (1m)
+  const singleStaleRouting = structuredClone(sampleRouting);
+  singleStaleRouting.pools.codex.stale = true;
+  const htmlSingleStale = render(RoutingCard, {
+    props: { routing: singleStaleRouting, collapsed: false, nowMs: baseNow + 60_000 },
+  }).body;
+  assert.doesNotMatch(htmlSingleStale, /stale-pill/);
+
+  const allStaleOldSource = structuredClone(sampleRouting);
+  allStaleOldSource.pools.gemini.stale = true;
+  allStaleOldSource.pools.claude.stale = true;
+  allStaleOldSource.pools.codex.stale = true;
+  allStaleOldSource.generatedAt = '2030-01-01T00:00:00Z';
+  allStaleOldSource.sources.antigravityObservedAt = '2029-12-31T23:55:00Z';
+  allStaleOldSource.sources.codexSyncedAt = '2029-12-31T21:00:00Z';
+  const htmlOldSourceStale = render(RoutingCard, {
+    props: { routing: allStaleOldSource, collapsed: false, nowMs: baseNow + 60_000 },
+  }).body;
+  assert.match(htmlOldSourceStale, /缓存 181m/);
 
   const partialRouting = structuredClone(sampleRouting);
   partialRouting.pools.gemini.available = false;
@@ -488,6 +511,17 @@ try {
   assert.match(htmlDesktopSettings, /80%/);
   assert.match(htmlDesktopSettings, /OpenRouter/);
   assert.match(htmlDesktopSettings, /Phanthy Code/);
+  assert.doesNotMatch(htmlDesktopSettings, /<button[^>]*>\s*停用中转\s*<\/button>/);
+
+  // TD-7: desktop SettingsView exposes disable-relay button when relay is active
+  configStore.update((cfg) => ({
+    ...cfg,
+    relay: { enabled: true, url: 'http://100.64.0.1:8787', secret: 'must-not-render' },
+  }));
+  const htmlDesktopRelayActive = render(SettingsView).body;
+  assert.match(htmlDesktopRelayActive, /已启用/);
+  assert.match(htmlDesktopRelayActive, /<button[^>]*>\s*停用中转\s*<\/button>/);
+  assert.doesNotMatch(htmlDesktopRelayActive, /must-not-render/);
 
   configStore.update((cfg) => ({ ...cfg, services: [yichuan.config] }));
   const yichuanSettings = render(SettingsView).body;
