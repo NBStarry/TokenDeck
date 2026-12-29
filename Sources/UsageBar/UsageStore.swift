@@ -32,6 +32,7 @@ final class UsageStore: ObservableObject {
     private var latestAntigravity: AntigravityLocalSnapshot?
     private let routingStatusURL: URL?
     private let asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)?
+    private let syncCurrentCredentials: (@MainActor (CredentialStore.CodexCreds) async throws -> Bool)?
     private let codexAuthFingerprintProvider: (() -> FileFingerprint)?
     private let now: @Sendable () -> Date
     private var lastCodexAuthFingerprint: FileFingerprint?
@@ -105,6 +106,7 @@ final class UsageStore: ObservableObject {
         routingStatusURL: URL? = nil,
         asyncSavedCredentials: (@Sendable (String) async -> CredentialStore.CodexCreds?)? = nil,
         codexAuthFingerprint: (() -> FileFingerprint)? = nil,
+        syncCurrentCredentials: (@MainActor (CredentialStore.CodexCreds) async throws -> Bool)? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -127,6 +129,15 @@ final class UsageStore: ObservableObject {
             } : nil)
         self.codexAuthFingerprintProvider = codexAuthFingerprint
             ?? (!hasCustomDependencies ? { CredentialStore.codexAuthFingerprint() } : nil)
+        if hasCustomDependencies || isRunningTests || syncCurrentCredentials != nil {
+            self.syncCurrentCredentials = syncCurrentCredentials
+        } else {
+            self.syncCurrentCredentials = { creds in
+                try await Task.detached(priority: .userInitiated) {
+                    try CodexAccountSwitcher().refreshCurrentAccountIfMatching(creds)
+                }.value
+            }
+        }
         self.now = now
         self.states = []
 
@@ -248,6 +259,11 @@ final class UsageStore: ObservableObject {
                 return false
             }
             generations[creds.identity] = UUID()
+            // Keychain and configuration are already committed; CLI sync is best-effort.
+            if creds.identity == currentAccountID, creds.canLoginToCLI,
+               (try? await syncCurrentCredentials?(creds)) == true {
+                synchronizeCurrentAccount(force: true)
+            }
             accountError = nil
             accountNotice = "账号已添加／更新"
             Task { await refresh() }
@@ -538,6 +554,22 @@ final class UsageStore: ObservableObject {
             && states.contains { $0.id == id }
     }
 
+    private func credentialSources(for cfg: ServiceConfig) -> (current: CredentialStore.CodexCreds?, loadSaved: Bool) {
+        guard cfg.fetcher == .codexWham else { return (nil, false) }
+        return (cfg.id == currentAccountID ? currentCredentials : nil, config.codexAccounts.contains { $0.id == cfg.id })
+    }
+
+    private nonisolated static func fetchUsage(
+        _ cfg: ServiceConfig, current: CredentialStore.CodexCreds?, saved: CredentialStore.CodexCreds?,
+        fetch: @Sendable (ServiceConfig, CredentialStore.CodexCreds?) async -> FetchOutcome
+    ) async -> FetchOutcome {
+        let candidates = CredentialStore.CodexCreds.orderedCandidates(current: current, saved: saved)
+        let outcome = await fetch(cfg, candidates.first)
+        guard case .failure(CodexFetcher.expiredLoginMessage) = outcome, candidates.count == 2,
+              candidates[0].accessToken != candidates[1].accessToken, !Task.isCancelled else { return outcome }
+        return await fetch(cfg, candidates[1])
+    }
+
     func refreshService(_ id: String) async {
         synchronizeCurrentAccount()
         guard canRefreshService(id), let runtime = states.first(where: { $0.id == id }),
@@ -561,17 +593,9 @@ final class UsageStore: ObservableObject {
             recomputeRouting(persist: true)
             return
         }
-        let credentials: CredentialStore.CodexCreds?
-        if runtime.config.fetcher == .codexWham {
-            if id == currentAccountID {
-                credentials = currentCredentials
-            } else {
-                credentials = await loadSavedCredentials(id)
-            }
-        } else {
-            credentials = nil
-        }
-        let outcome = await dependencies.fetch(runtime.config, credentials)
+        let sources = credentialSources(for: runtime.config)
+        let saved = sources.loadSaved ? await loadSavedCredentials(id) : nil
+        let outcome = await Self.fetchUsage(runtime.config, current: sources.current, saved: saved, fetch: dependencies.fetch)
         if synchronizeCurrentAccount() { refreshAgain = true }
         guard generations[id] == generation else { return }
         apply(outcome, to: id)
@@ -656,17 +680,10 @@ final class UsageStore: ObservableObject {
             let hasAntigravity = config.services.contains { $0.fetcher == .antigravityLocal }
 
             let otherServices = states.filter { $0.config.fetcher != .antigravityLocal }
-            let jobs = otherServices.map { rt -> (ServiceConfig, CredentialStore.CodexCreds?, Bool, UUID) in
-                if rt.config.fetcher == .codexWham {
-                    if rt.id == currentAccountID {
-                        return (rt.config, currentCredentials, false, generations[rt.id]!)
-                    }
-                    if bgLoader != nil {
-                        return (rt.config, nil, true, generations[rt.id]!)
-                    }
-                    return (rt.config, dependencies.savedCredentials(rt.id), false, generations[rt.id]!)
-                }
-                return (rt.config, nil, false, generations[rt.id]!)
+            let jobs = otherServices.map { rt in
+                let sources = credentialSources(for: rt.config)
+                let preloaded = sources.loadSaved && bgLoader == nil ? dependencies.savedCredentials(rt.id) : nil
+                return (rt.config, sources, preloaded, generations[rt.id]!)
             }
             refreshingServiceIDs = Set(states.map(\.id))
             await withTaskGroup(of: RefreshResult.self) { group in
@@ -676,15 +693,11 @@ final class UsageStore: ObservableObject {
                 }
                 var iterator = jobs.makeIterator()
                 func enqueue() {
-                    guard let (cfg, preloadedCreds, needsBgCreds, generation) = iterator.next() else { return }
+                    guard let (cfg, sources, preloaded, generation) = iterator.next() else { return }
                     group.addTask {
-                        let creds: CredentialStore.CodexCreds?
-                        if needsBgCreds, let bgLoader {
-                            creds = await bgLoader(cfg.id)
-                        } else {
-                            creds = preloadedCreds
-                        }
-                        return .service(cfg.id, generation, await fetch(cfg, creds))
+                        let saved = if sources.loadSaved, let bgLoader { await bgLoader(cfg.id) } else { preloaded }
+                        let outcome = await Self.fetchUsage(cfg, current: sources.current, saved: saved, fetch: fetch)
+                        return .service(cfg.id, generation, outcome)
                     }
                 }
                 for _ in 0..<min(hasAntigravity ? 3 : 4, jobs.count) { enqueue() }

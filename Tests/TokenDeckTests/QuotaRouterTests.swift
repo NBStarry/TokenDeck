@@ -451,7 +451,7 @@ final class QuotaRouterTests: XCTestCase {
 
         // 1. 后台拉取 savedCredentials（不阻塞主线程）
         await store.refresh()
-        XCTAssertEqual(counter.bgKeychainCalls, 1) // acctB 走后台加载，acctA 直接复用 currentCredentials
+        XCTAssertEqual(counter.bgKeychainCalls, 2) // 两个已保存账号都走后台加载，当前账号还需比较 CLI 凭据。
         XCTAssertTrue(counter.bgOffMainThread)
         XCTAssertEqual(counter.notifications.count, 1)
 

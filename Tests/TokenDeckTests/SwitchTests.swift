@@ -2,8 +2,8 @@ import XCTest
 @testable import TokenDeck
 
 final class SwitchTests: XCTestCase {
-    private func creds(_ user: String, refresh: String = "refresh") -> CredentialStore.CodexCreds {
-        let payload = Data("{\"sub\":\"\(user)\"}".utf8).base64EncodedString()
+    private func creds(_ user: String, refresh: String = "refresh", exp: Int = 100) -> CredentialStore.CodexCreds {
+        let payload = Data("{\"sub\":\"\(user)\",\"exp\":\(exp)}".utf8).base64EncodedString()
         return .init(accessToken: "h.\(payload).s", accountId: "workspace", userId: user,
                      idToken: "h.\(payload).s", refreshToken: refresh, lastRefresh: "2026-09-21T00:00:00Z")
     }
@@ -12,6 +12,83 @@ final class SwitchTests: XCTestCase {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         return url
     }
+    func testCurrentLoginRefreshAtomicallyReplacesOnlyOlderMatchingFile() throws {
+        let home = try directory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("auth.json")
+        let switcher = CodexAccountSwitcher(home: home)
+        let old = creds("a"), fresh = creds("a", refresh: "new", exp: 200)
+        XCTAssertFalse(try switcher.refreshCurrentAccountIfMatching(fresh))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try old.cliAuthData().write(to: file)
+        let original = CredentialStore.codexAuthFingerprint(at: file)
+        XCTAssertTrue(try switcher.refreshCurrentAccountIfMatching(fresh) {
+            XCTAssertEqual(try Data(contentsOf: file), try old.cliAuthData())
+        })
+        let updated = CredentialStore.codexAuthFingerprint(at: file)
+        XCTAssertNotEqual(original.inode, updated.inode)
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        for target in [fresh, old, creds("b", exp: 300)] {
+            XCTAssertFalse(try switcher.refreshCurrentAccountIfMatching(target))
+            XCTAssertEqual(CredentialStore.codexAuthFingerprint(at: file), updated)
+            XCTAssertEqual(try Data(contentsOf: file), try fresh.cliAuthData())
+        }
+    }
+
+    func testCurrentLoginRefreshRefusesUnsupportedAuthAndConcurrentChanges() throws {
+        let home = try directory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("auth.json"), config = home.appendingPathComponent("config.toml")
+        let switcher = CodexAccountSwitcher(home: home)
+        let original = try creds("a").cliAuthData(), target = creds("a", exp: 200)
+        let external = try creds("b").cliAuthData()
+        try original.write(to: file)
+        XCTAssertThrowsError(try switcher.refreshCurrentAccountIfMatching(target) { try external.write(to: file, options: .atomic) })
+        XCTAssertEqual(try Data(contentsOf: file), external)
+        try original.write(to: file)
+        XCTAssertThrowsError(try switcher.refreshCurrentAccountIfMatching(target) {
+            try Data("cli_auth_credentials_store = \"keyring\"".utf8).write(to: config)
+        })
+        XCTAssertFalse(try switcher.refreshCurrentAccountIfMatching(target))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        try Data().write(to: config)
+        var auth = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        auth["OPENAI_API_KEY"] = "synthetic"
+        let unsupported = try JSONSerialization.data(withJSONObject: auth)
+        try unsupported.write(to: file)
+        XCTAssertFalse(try switcher.refreshCurrentAccountIfMatching(target))
+        XCTAssertEqual(try Data(contentsOf: file), unsupported)
+        try original.write(to: file)
+        try Data().write(to: home.appendingPathComponent("requirements.toml"))
+        XCTAssertFalse(try switcher.refreshCurrentAccountIfMatching(target))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testCurrentLoginRefreshNeverReplacesSymlink() throws {
+        let home = try directory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("auth.json"), destination = home.appendingPathComponent("other")
+        let original = try creds("a").cliAuthData()
+        try original.write(to: destination)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: destination)
+        XCTAssertFalse(try CodexAccountSwitcher(home: home).refreshCurrentAccountIfMatching(creds("a", exp: 200)))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: file.path), destination.path)
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+    }
+
+    func testSwitchDoesNotBackUpStaleCLIOverNewerSavedLogin() throws {
+        let home = try directory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("auth.json")
+        let old = creds("a"), fresh = creds("a", exp: 200), target = creds("b")
+        try old.cliAuthData().write(to: file)
+        try CodexAccountSwitcher(home: home).switchAccount(to: target, savedAccountIDs: [old.identity],
+            savePrevious: { _ in XCTFail("Must preserve newer saved credentials") },
+            loadPrevious: { id in XCTAssertEqual(id, old.identity); return fresh })
+        XCTAssertEqual(try Data(contentsOf: file), try target.cliAuthData())
+    }
+
     func testRoundTripSavesLatestRefreshAndRestrictsPermissions() throws {
         let home = try directory()
         defer { try? FileManager.default.removeItem(at: home) }

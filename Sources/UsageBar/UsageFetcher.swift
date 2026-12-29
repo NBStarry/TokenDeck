@@ -82,6 +82,7 @@ struct ClaudeFetcher: UsageFetcher {
 
 // ─── Codex / GPT ──────────────────────────────────────────────
 struct CodexFetcher: UsageFetcher {
+    static let expiredLoginMessage = "Codex 登录已过期，请登录该账号后在设置中添加／更新"
     let serviceID = "codex"
     var credentials: CredentialStore.CodexCreds? = nil
 
@@ -109,7 +110,7 @@ struct CodexFetcher: UsageFetcher {
         } catch {
             return .failure("接口返回无法解析")
         }
-        if status == 401 { return .failure("Codex 登录已过期，请登录该账号后在设置中添加／更新") }
+        if status == 401 { return .failure(Self.expiredLoginMessage) }
         if status < 200 || status >= 300 { return .failure("接口请求失败 (HTTP \(status))") }
         guard let data = json as? [String: Any] else { return .failure("接口返回结构异常") }
 
@@ -118,7 +119,7 @@ struct CodexFetcher: UsageFetcher {
             let code = (err["code"] as? String) ?? ""
             let msg = (err["message"] as? String) ?? ""
             if code.contains("expired") || msg.contains("expired") || (data["status"] as? Int) == 401 {
-                return .failure("Codex 登录已过期，请登录该账号后在设置中添加／更新")
+                return .failure(Self.expiredLoginMessage)
             }
             return .failure("Codex 接口返回错误，请稍后重试")
         }

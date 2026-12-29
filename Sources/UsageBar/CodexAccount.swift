@@ -17,7 +17,8 @@ struct UsageDependencies {
     var switchCredentials: @MainActor (CredentialStore.CodexCreds, Set<String>) async throws -> Void = { target, savedIDs in
         try await Task.detached(priority: .userInitiated) {
             try CodexAccountSwitcher().switchAccount(to: target, savedAccountIDs: savedIDs,
-                                                     savePrevious: CredentialStore.saveCodexCredentials)
+                                                     savePrevious: CredentialStore.saveCodexCredentials,
+                                                     loadPrevious: CredentialStore.savedCodexCredentials)
         }.value
     }
     var removeCredentials: @MainActor (String) async throws -> Void = { id in

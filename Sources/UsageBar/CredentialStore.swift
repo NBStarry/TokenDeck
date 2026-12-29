@@ -500,6 +500,37 @@ enum CredentialStore {
         var refreshToken: String? = nil
         var lastRefresh: String? = nil
 
+        private func tokenDate(_ claim: String) -> Date? {
+            guard let value = CredentialStore.jwtClaims(accessToken)[claim] as? NSNumber,
+                  CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return nil }
+            return Date(timeIntervalSince1970: value.doubleValue)
+        }
+
+        var accessTokenExpiresAt: Date? { tokenDate("exp") }
+        var accessTokenIssuedAt: Date? { tokenDate("iat") }
+        var lastRefreshDate: Date? {
+            guard let lastRefresh else { return nil }
+            return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(lastRefresh))
+                ?? (try? Date.ISO8601FormatStyle().parse(lastRefresh))
+        }
+
+        func isNewer(than other: Self) -> Bool {
+            let expiry = accessTokenExpiresAt, otherExpiry = other.accessTokenExpiresAt
+            if let expiry, let otherExpiry, expiry != otherExpiry { return expiry > otherExpiry }
+            if let issued = accessTokenIssuedAt, let otherIssued = other.accessTokenIssuedAt,
+               issued != otherIssued { return issued > otherIssued }
+            let refresh = lastRefreshDate, otherRefresh = other.lastRefreshDate
+            if let refresh, let otherRefresh, refresh != otherRefresh { return refresh > otherRefresh }
+            if (expiry == nil) != (otherExpiry == nil) { return expiry != nil }
+            return refresh != nil && otherRefresh == nil
+        }
+
+        static func orderedCandidates(current: Self?, saved: Self?) -> [Self] {
+            guard let current else { return saved.map { [$0] } ?? [] }
+            guard let saved, saved != current, saved.identity == current.identity else { return [current] }
+            return saved.isNewer(than: current) ? [saved, current] : [current, saved]
+        }
+
         var canLoginToCLI: Bool {
             guard let idToken, !idToken.isEmpty, let refreshToken, !refreshToken.isEmpty else { return false }
             return !accessToken.isEmpty && !accountId.isEmpty && !userId.isEmpty

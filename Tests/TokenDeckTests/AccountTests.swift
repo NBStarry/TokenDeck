@@ -85,6 +85,119 @@ private final class Fixture {
 }
 
 final class AccountTests: XCTestCase {
+    func testCodexFreshnessAndCandidateOrdering() throws {
+        typealias Creds = CredentialStore.CodexCreds
+        func token(_ claims: String, _ refresh: String? = nil) -> Creds {
+            var result = credentials(0, token: "h.\(Data(claims.utf8).base64EncodedString()).s")
+            result.lastRefresh = refresh
+            return result
+        }
+        let early = "2026-09-21T00:00:00Z", late = "2026-09-21T00:00:00.250Z"
+        let a = token(#"{"exp":200.5,"iat":10}"#, early)
+        let b = token(#"{"exp":200,"iat":20}"#, late)
+        XCTAssertEqual(a.accessTokenExpiresAt, Date(timeIntervalSince1970: 200.5))
+        XCTAssertEqual(a.accessTokenIssuedAt, Date(timeIntervalSince1970: 10))
+        let start = try XCTUnwrap(a.lastRefreshDate)
+        XCTAssertEqual(b.lastRefreshDate?.timeIntervalSince(start), 0.25)
+        XCTAssertTrue(a.isNewer(than: b))
+        XCTAssertFalse(b.isNewer(than: a))
+        XCTAssertTrue(token(#"{"exp":200,"iat":21}"#, early).isNewer(than: b))
+        XCTAssertTrue(token("{}", late).isNewer(than: a))
+        XCTAssertTrue(a.isNewer(than: token("{}", early)))
+        XCTAssertTrue(token("{}", late).isNewer(than: credentials(0)))
+        XCTAssertFalse(token(#"{"iat":42}"#).isNewer(than: credentials(0)))
+        let invalid = token(#"{"exp":true,"iat":"100"}"#, "invalid")
+        XCTAssertNil(invalid.accessTokenExpiresAt)
+        XCTAssertNil(invalid.accessTokenIssuedAt)
+        XCTAssertNil(invalid.lastRefreshDate)
+        XCTAssertEqual(Creds.orderedCandidates(current: b, saved: a), [a, b])
+        XCTAssertEqual(Creds.orderedCandidates(current: a, saved: b), [a, b])
+        XCTAssertEqual(Creds.orderedCandidates(current: invalid, saved: credentials(0)), [invalid, credentials(0)])
+        XCTAssertEqual(Creds.orderedCandidates(current: credentials(1), saved: a), [credentials(1)])
+        XCTAssertEqual(Creds.orderedCandidates(current: a, saved: a), [a])
+        XCTAssertEqual(Creds.orderedCandidates(current: a, saved: nil), [a])
+        XCTAssertEqual(Creds.orderedCandidates(current: nil, saved: a), [a])
+        XCTAssertTrue(Creds.orderedCandidates(current: nil, saved: nil).isEmpty)
+    }
+
+    @MainActor func testCurrentAccountRefreshPrefersNewerAndRetriesOnlyDistinctExpiredTokens() async {
+        actor Probe {
+            var tokens: [String] = []
+            func fetch(_ token: String?, firstError: String?) -> FetchOutcome {
+                tokens.append(token ?? "missing")
+                if tokens.count == 1, let firstError { return .failure(firstError) }
+                return .success(usage(10))
+            }
+        }
+        var old = credentials(0, token: "old"), fresh = credentials(0, token: "fresh")
+        old.lastRefresh = "2026-01-01T00:00:00Z"
+        fresh.lastRefresh = "2026-01-02T00:00:00Z"
+        var sameToken = fresh
+        sameToken.refreshToken = "rotated"
+        let expired = CodexFetcher.expiredLoginMessage
+        for single in [false, true] {
+            for (current, saved, error, expected) in [
+                (old, fresh, nil, ["fresh"]), (fresh, old, nil, ["fresh"]),
+                (old, fresh, expired, ["fresh", "old"]), (fresh, old, expired, ["fresh", "old"]),
+                (fresh, sameToken, expired, ["fresh"]), (old, fresh, "网络错误:offline", ["fresh"]),
+                (old, fresh, "接口请求失败 (HTTP 500)", ["fresh"]), (old, nil, expired, ["old"])
+            ] as [(CredentialStore.CodexCreds, CredentialStore.CodexCreds?, String?, [String])] {
+                let fixture = Fixture(), probe = Probe()
+                fixture.current = current
+                let config = fixture.config(count: saved == nil ? 0 : 1)
+                var deps = fixture.dependencies()
+                deps.savedCredentials = { _ in XCTFail("Unexpected synchronous read"); return nil }
+                deps.fetch = { _, creds in await probe.fetch(creds?.accessToken, firstError: error) }
+                let store = UsageStore(config: config, dependencies: deps, asyncSavedCredentials: { id in
+                    XCTAssertNotNil(saved, "Unsaved current account must not read Keychain")
+                    XCTAssertEqual(id, current.identity)
+                    return saved
+                }, syncCurrentCredentials: { _ in XCTFail("Passive refresh must not sync CLI"); return false })
+                if single { await store.refreshService(current.identity) } else { await store.refresh() }
+                let attempts = await probe.tokens
+                XCTAssertEqual(attempts, expected)
+                XCTAssertEqual(fixture.cache[current.identity] != nil, error == nil || expected.count == 2)
+            }
+        }
+    }
+
+    @MainActor func testSaveSyncsOnlyCompleteCurrentLoginAfterPersistenceAndToleratesSyncFailure() async {
+        let fixture = Fixture()
+        fixture.current = credentials(0)
+        var fresh = credentials(0, token: "new")
+        fresh.name = "New name"
+        fresh.idToken = "id"
+        fresh.refreshToken = "refresh"
+        var calls = 0
+        let store = UsageStore(config: fixture.config(count: 2), dependencies: fixture.dependencies(),
+                               syncCurrentCredentials: { creds in
+            calls += 1
+            XCTAssertEqual(fixture.saved[creds.identity], creds)
+            XCTAssertEqual(fixture.persisted?.codexAccounts.first?.name, creds.name)
+            if calls == 1 { throw CodexAccountSwitcher.SwitchError.changed }
+            fixture.current = creds
+            return true
+        })
+        fixture.failSave = true
+        let failed = await store.saveAccount(fresh)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(calls, 0)
+        fixture.failSave = false
+        let saved = await store.saveAccount(fresh, expectedID: fresh.identity)
+        XCTAssertTrue(saved)
+        XCTAssertNil(store.accountError)
+        XCTAssertEqual(fixture.saved[fresh.identity], fresh)
+        XCTAssertEqual(calls, 1)
+        let synced = await store.saveAccount(fresh)
+        XCTAssertTrue(synced)
+        XCTAssertEqual(store.accountName(fresh.identity), "New name")
+        var other = fresh
+        other.userId = "user-1"
+        await store.saveAccount(other)
+        await store.saveAccount(credentials(0))
+        XCTAssertEqual(calls, 2)
+    }
+
     @MainActor func testCreditsStayInOwnAccountCacheAndClearOnSuccess() async throws {
         let fixture = Fixture()
         fixture.current = credentials(0)
